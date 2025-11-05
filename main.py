@@ -21,6 +21,10 @@ app = FastAPI(title="PERSEUS", version="0.1.0")
 
 Base.metadata.create_all(bind=engine)
 
+@app.get("/")
+def root():
+    return {"status": "PERSEUS API running", "health": "/health", "docs": "/docs"}
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
