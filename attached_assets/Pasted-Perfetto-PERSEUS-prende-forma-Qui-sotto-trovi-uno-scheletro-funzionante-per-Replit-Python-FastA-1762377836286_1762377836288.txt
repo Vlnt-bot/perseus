@@ -1,0 +1,587 @@
+Perfetto: PERSEUS prende forma.
+Qui sotto trovi uno scheletro funzionante per Replit (Python + FastAPI + SQLite/PostgreSQL) che copre:
+
+Analisi password (zxcvbn + pattern avanzati).
+
+Verifica compromissione via k‑anonymity (HIBP Pwned Passwords, senza inviare la password).
+
+Onboarding TOTP con QR code (+ endpoint di verifica e logging).
+
+Policy simulator (NIST SP 800‑63B, ISO 27001, PCI DSS – versione semplificata ma estendibile).
+
+Risk‑score dinamico basato su contesto (IP, orario, device, stato MFA, forza password, compromissione).
+
+Nota: niente password in log o DB. I segreti TOTP sono cifrati con Fernet (chiave nel .env).
+In produzione andrà sostituito/affiancato a un KMS e audit seri, ma per partire su Replit è perfetto.
+
+1) Struttura cartelle
+perseus/
+  main.py
+  db.py
+  models.py
+  schemas.py
+  hibp.py
+  patterns.py
+  policy.py
+  risk.py
+  totp.py
+  requirements.txt
+  .env.example
+
+2) requirements.txt
+
+Incollalo in requirements.txt su Replit.
+
+fastapi
+uvicorn[standard]
+sqlalchemy>=2.0
+pydantic>=2
+pydantic-settings
+httpx
+zxcvbn
+pyotp
+qrcode[pil]
+cryptography
+python-multipart
+
+3) .env.example
+
+Crea .env copiando questo e sostituendo i valori.
+
+# Se definito, usa Postgres. Altrimenti va su SQLite locale.
+DATABASE_URL=sqlite:///./perseus.db
+# Genera con: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+FERNET_KEY=REPLACE_WITH_FERNET_KEY
+# Header User-Agent richiesto da HIBP Pwned Passwords API (nessuna API key necessaria per /range)
+HIBP_USER_AGENT=PERSEUS/1.0 (contact: your-email@example.com)
+# Branding TOTP (URI otpauth)
+ISSUER_NAME=PERSEUS
+
+4) Codice
+db.py
+import os
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker, declarative_base
+
+DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./perseus.db")
+
+if DATABASE_URL.startswith("sqlite"):
+    engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+else:
+    engine = create_engine(DATABASE_URL)
+
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+Base = declarative_base()
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+models.py
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, JSON, Text
+from sqlalchemy.orm import relationship
+from datetime import datetime
+from db import Base
+
+class User(Base):
+    __tablename__ = "users"
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(255), unique=True, index=True, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    last_ip = Column(String(64), nullable=True)
+    last_device = Column(String(255), nullable=True)
+    mfa_enabled = Column(Boolean, default=False)
+
+    mfa_secret = relationship("MFASecret", back_populates="user", uselist=False)
+    events = relationship("EventLog", back_populates="user")
+
+class MFASecret(Base):
+    __tablename__ = "mfa_secrets"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    encrypted_secret = Column(Text, nullable=False)  # Fernet token (base64)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    user = relationship("User", back_populates="mfa_secret")
+
+class EventLog(Base):
+    __tablename__ = "event_logs"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    event_type = Column(String(64), nullable=False)  # e.g. PASSWORD_ASSESS, MFA_VERIFY
+    success = Column(Boolean, default=True)
+    ip = Column(String(64), nullable=True)
+    device = Column(String(255), nullable=True)
+    details = Column(JSON, nullable=True)  # non sensibili
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    user = relationship("User", back_populates="events")
+
+schemas.py
+from pydantic import BaseModel, Field
+from typing import Optional, List, Dict, Any
+
+class Context(BaseModel):
+    ip: Optional[str] = None
+    device_id: Optional[str] = None
+    user_agent: Optional[str] = None
+    local_time: Optional[str] = None  # ISO string client-side
+
+class PasswordAssessIn(BaseModel):
+    username: Optional[str] = None
+    password: str = Field(min_length=1)
+    context: Optional[Context] = None
+
+class PatternFlag(BaseModel):
+    code: str
+    message: str
+
+class PolicyCheck(BaseModel):
+    framework: str
+    passed: bool
+    checks: List[Dict[str, Any]]
+
+class PasswordAssessOut(BaseModel):
+    zxcvbn_score: int
+    entropy_bits: float
+    pwned: bool
+    pwned_count: int
+    pattern_flags: List[PatternFlag]
+    policy_results: List[PolicyCheck]
+    risk_score: float
+    recommendations: List[str]
+
+class MFASetupIn(BaseModel):
+    username: str
+
+class MFASetupOut(BaseModel):
+    username: str
+    provisioning_uri: str
+    qr_png_base64: str
+
+class MFAVerifyIn(BaseModel):
+    username: str
+    code: str
+    context: Optional[Context] = None
+
+class MFAVerifyOut(BaseModel):
+    valid: bool
+
+class RiskScoreIn(BaseModel):
+    username: Optional[str] = None
+    context: Context
+    signals: Dict[str, Any] = {}
+
+class RiskScoreOut(BaseModel):
+    risk_score: float
+    reasons: List[str]
+
+hibp.py
+import hashlib
+import httpx
+import os
+
+UA = os.getenv("HIBP_USER_AGENT", "PERSEUS/1.0")
+
+def pwned_password_check(password: str) -> tuple[bool, int]:
+    """
+    Implementazione k-anonymity: invia solo i primi 5 char dell'hash SHA1.
+    Ritorna (pwned, count).
+    """
+    sha1 = hashlib.sha1(password.encode("utf-8")).hexdigest().upper()
+    prefix, suffix = sha1[:5], sha1[5:]
+    url = f"https://api.pwnedpasswords.com/range/{prefix}"
+    headers = {"User-Agent": UA, "Add-Padding": "true"}
+    r = httpx.get(url, headers=headers, timeout=10.0)
+    r.raise_for_status()
+    lines = r.text.splitlines()
+    hits = {line.split(":")[0]: int(line.split(":")[1]) for line in lines if ":" in line}
+    count = hits.get(suffix, 0)
+    return (count > 0, count)
+
+patterns.py
+import re
+from typing import List, Dict
+
+SEQUENCES = [
+    "abcdefghijklmnopqrstuvwxyz",
+    "qwertyuiopasdfghjklzxcvbnm",
+    "0123456789"
+]
+
+def _has_repeated_chars(pw: str, n: int = 3) -> bool:
+    return re.search(r"(.)\1{" + str(n-1) + r",}", pw or "") is not None
+
+def _has_sequence(pw: str, window: int = 4) -> bool:
+    s = pw.lower()
+    for base in SEQUENCES:
+        for i in range(len(base)-window+1):
+            seq = base[i:i+window]
+            if seq in s or seq[::-1] in s:
+                return True
+    return False
+
+def _has_keyboard_walk(pw: str) -> bool:
+    # euristica semplice (varianti di "qwe", "asd", "zxc")
+    return any(x in pw.lower() for x in ["qwe", "asd", "zxc", "123qwe", "1qaz"])
+
+def analyze_patterns(password: str) -> List[Dict]:
+    flags = []
+    if _has_repeated_chars(password, 3):
+        flags.append({"code":"REPEAT", "message":"Ripetizioni di caratteri prolungate."})
+    if _has_sequence(password, 4):
+        flags.append({"code":"SEQUENCE", "message":"Sequenze ovvie (es. abcd, 1234)."})
+    if _has_keyboard_walk(password):
+        flags.append({"code":"KEYBOARD", "message":"Pattern tastiera prevedibili."})
+    if re.fullmatch(r"[A-Za-z]+", password or ""):
+        flags.append({"code":"ONLY_ALPHA", "message":"Solo lettere (manca varietà)."})
+    if re.fullmatch(r"\d+", password or ""):
+        flags.append({"code":"ONLY_NUM", "message":"Solo numeri."})
+    if len(set(password)) < max(3, len(password)//4):
+        flags.append({"code":"LOW_VARIETY", "message":"Bassa varietà di caratteri."})
+    return flags
+
+policy.py
+from typing import List, Dict, Any
+
+def simulate_policies(password: str, username: str|None, pwned: bool, zxcvbn_score: int, pattern_flags: List[Dict]) -> List[Dict[str, Any]]:
+    """
+    Semplificato: obiettivo è offrire un "policy simulator" didattico/consultivo.
+    In produzione, collega policy aziendali reali/versionate.
+    """
+    length = len(password)
+
+    # NIST SP 800-63B (estratto pragmatico)
+    nist_checks = [
+        {"id":"min_length_8", "desc":"Lunghezza minima 8", "pass": length >= 8},
+        {"id":"no_comp_rules", "desc":"Niente regole artificiali (es. maiuscola obbligatoria)", "pass": True},
+        {"id":"blocklist_pwned", "desc":"Non presente in dataset compromessi", "pass": not pwned},
+        {"id":"dictionary_weak", "desc":"Evitare parole/voci ovvie", "pass": zxcvbn_score >= 3},
+        {"id":"unicode_ok", "desc":"Ammessi caratteri Unicode", "pass": True},
+    ]
+
+    # ISO 27001 (interprete comune, varia con controlli locali)
+    iso_checks = [
+        {"id":"length_10+", "desc":"Password ragionevolmente lunga (≥10)", "pass": length >= 10},
+        {"id":"strength_variety", "desc":"Varietà e non-ovvietà", "pass": zxcvbn_score >= 3 and len(pattern_flags) == 0},
+        {"id":"compromise_prevented", "desc":"Blocco credenziali compromesse", "pass": not pwned},
+    ]
+
+    # PCI DSS (4.0 tende a privilegiare MFA e controlli; qui una lettura pratica)
+    pci_checks = [
+        {"id":"length_12+", "desc":"Lunghezza consigliata 12+ per account utenti", "pass": length >= 12},
+        {"id":"no_common_pw", "desc":"Evitare password comuni/riusate", "pass": zxcvbn_score >= 3 and not pwned},
+        {"id":"mfa_encouraged", "desc":"MFA disponibile per accessi", "pass": True},
+    ]
+
+    def wrap(name, checks):
+        return {"framework": name,
+                "passed": all(c["pass"] for c in checks),
+                "checks": [{"requirement_id": c["id"], "description": c["desc"], "passed": c["pass"]} for c in checks]}
+
+    return [wrap("NIST_SP_800_63B", nist_checks),
+            wrap("ISO_27001", iso_checks),
+            wrap("PCI_DSS", pci_checks)]
+
+risk.py
+from typing import Dict, Any, List
+from datetime import datetime
+import math
+
+def compute_risk(context: Dict[str, Any], zxcvbn_score: int, pwned: bool, mfa_enabled: bool, last_ip: str|None) -> tuple[float, List[str]]:
+    """
+    Score 0-100 (alto = più rischio). Ponderazioni semplici ma trasparenti.
+    """
+    reasons = []
+    score = 0.0
+
+    # Password debole
+    if zxcvbn_score <= 1:
+        score += 25; reasons.append("zxcvbn molto basso (≤1).")
+    elif zxcvbn_score == 2:
+        score += 15; reasons.append("zxcvbn medio-basso (=2).")
+
+    # Compromissione
+    if pwned:
+        score += 35; reasons.append("Password presente in dataset compromessi.")
+
+    # MFA
+    if not mfa_enabled:
+        score += 15; reasons.append("MFA non attivo.")
+
+    # Contesto
+    ip = (context or {}).get("ip")
+    if ip and last_ip and ip != last_ip:
+        score += 10; reasons.append("Nuovo IP rispetto all'ultimo login.")
+    # Orario anomalo (euristica)
+    try:
+        now = datetime.utcnow()
+        if now.hour < 7 or now.hour > 22:
+            score += 5; reasons.append("Accesso fuori orario regolare.")
+    except Exception:
+        pass
+
+    # Device
+    device = (context or {}).get("device_id")
+    last_device = (context or {}).get("last_device")
+    if device and last_device and device != last_device:
+        score += 5; reasons.append("Nuovo device rilevato.")
+
+    # Normalizza
+    score = max(0.0, min(100.0, score))
+    return score, reasons
+
+totp.py
+import os, base64, io
+from cryptography.fernet import Fernet
+import pyotp, qrcode
+
+FERNET_KEY = os.getenv("FERNET_KEY")
+ISSUER = os.getenv("ISSUER_NAME", "PERSEUS")
+
+if not FERNET_KEY:
+    raise RuntimeError("FERNET_KEY non impostata (vedi .env).")
+fernet = Fernet(FERNET_KEY.encode() if isinstance(FERNET_KEY, str) else FERNET_KEY)
+
+def create_secret() -> bytes:
+    # 160-bit base32
+    return pyotp.random_base32().encode()
+
+def encrypt_secret(secret_b32: bytes) -> str:
+    return fernet.encrypt(secret_b32).decode()
+
+def decrypt_secret(token: str) -> bytes:
+    return fernet.decrypt(token.encode())
+
+def provisioning_uri(username: str, secret_b32: bytes) -> str:
+    totp = pyotp.TOTP(secret_b32.decode())
+    return totp.provisioning_uri(name=username, issuer_name=ISSUER)
+
+def qr_base64(p_uri: str) -> str:
+    img = qrcode.make(p_uri)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode()
+
+def verify_code(secret_b32: bytes, code: str) -> bool:
+    totp = pyotp.TOTP(secret_b32.decode())
+    return totp.verify(code, valid_window=1)  # tolleranza +-30s
+
+main.py
+import os, math
+from fastapi import FastAPI, Depends, HTTPException
+from fastapi.responses import JSONResponse
+from sqlalchemy.orm import Session
+from db import Base, engine, get_db
+from models import User, MFASecret, EventLog
+from schemas import *
+from hibp import pwned_password_check
+from patterns import analyze_patterns
+from policy import simulate_policies
+from risk import compute_risk
+
+from zxcvbn import zxcvbn  # libreria python
+from totp import create_secret, encrypt_secret, decrypt_secret, provisioning_uri, qr_base64, verify_code
+
+app = FastAPI(title="PERSEUS (ex PassGuard)", version="0.1.0")
+
+# Migrazioni base (per demo)
+Base.metadata.create_all(bind=engine)
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+@app.post("/password/assess", response_model=PasswordAssessOut)
+def password_assess(payload: PasswordAssessIn, db: Session = Depends(get_db)):
+    # 1) zxcvbn
+    zx = zxcvbn(payload.password)
+    score = zx.get("score", 0)
+    entropy = zx.get("entropy", 0.0) if "entropy" in zx else zx.get("guesses_log10", 0.0)*3.321928  # fallback
+
+    # 2) pattern avanzati
+    flags = analyze_patterns(payload.password)
+
+    # 3) k-anonymity HIBP (range API)
+    pwned, count = pwned_password_check(payload.password)
+
+    # 4) policy simulator
+    policies = simulate_policies(payload.password, payload.username, pwned, score, flags)
+
+    # 5) risk score (identity risk micro-engine)
+    username = payload.username or "anonymous"
+    user = db.query(User).filter(User.username == username).one_or_none()
+    last_ip = user.last_ip if user else None
+    mfa_enabled = bool(user and user.mfa_enabled)
+
+    risk, reasons = compute_risk(payload.context.model_dump() if payload.context else {}, score, pwned, mfa_enabled, last_ip)
+
+    # 6) raccomandazioni
+    rec = []
+    if pwned: rec.append("Cambia password: è comparsa in dataset compromessi.")
+    if score < 3: rec.append("Aumenta lunghezza (12+), evita pattern e ricicli.")
+    if not mfa_enabled: rec.append("Abilita MFA per ridurre il rischio identitario.")
+    if any(f["code"] in ("REPEAT","SEQUENCE","KEYBOARD") for f in flags): rec.append("Evita sequenze e percorsi da tastiera prevedibili.")
+
+    # Logging eventi (senza password!)
+    db.add(EventLog(
+        user_id=user.id if user else None,
+        event_type="PASSWORD_ASSESS",
+        success=True,
+        ip=(payload.context.ip if payload.context else None) if hasattr(payload, "context") and payload.context else None,
+        device=(payload.context.device_id if payload.context else None) if hasattr(payload, "context") and payload.context else None,
+        details={
+            "zxcvbn_score": score,
+            "entropy_bits": entropy,
+            "pwned": pwned,
+            "pwned_count": count,
+            "flags": [f["code"] for f in flags],
+            "risk": risk,
+            "reasons": reasons
+        }
+    ))
+    db.commit()
+
+    return PasswordAssessOut(
+        zxcvbn_score=score,
+        entropy_bits=float(entropy),
+        pwned=pwned,
+        pwned_count=count,
+        pattern_flags=[PatternFlag(**f) for f in flags],
+        policy_results=policies,
+        risk_score=risk,
+        recommendations=rec
+    )
+
+@app.post("/mfa/setup", response_model=MFASetupOut)
+def mfa_setup(payload: MFASetupIn, db: Session = Depends(get_db)):
+    username = payload.username
+    user = db.query(User).filter(User.username == username).one_or_none()
+    if not user:
+        user = User(username=username)
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+
+    # genera segreto, cifra e salva/aggiorna
+    secret = create_secret()
+    token = encrypt_secret(secret)
+    existing = db.query(MFASecret).filter(MFASecret.user_id == user.id).one_or_none()
+    if existing:
+        existing.encrypted_secret = token
+    else:
+        db.add(MFASecret(user_id=user.id, encrypted_secret=token))
+    db.commit()
+
+    uri = provisioning_uri(username, secret)
+    qr_b64 = qr_base64(uri)
+
+    # non attiviamo mfa_enabled qui: diventa True quando l'utente verifica con successo
+    db.add(EventLog(user_id=user.id, event_type="MFA_SETUP", success=True, details={"issuer": os.getenv("ISSUER_NAME", "PERSEUS")}))
+    db.commit()
+
+    return MFASetupOut(username=username, provisioning_uri=uri, qr_png_base64=qr_b64)
+
+@app.post("/mfa/verify", response_model=MFAVerifyOut)
+def mfa_verify(payload: MFAVerifyIn, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.username == payload.username).one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="Utente non trovato.")
+
+    secret_row = db.query(MFASecret).filter(MFASecret.user_id == user.id).one_or_none()
+    if not secret_row:
+        raise HTTPException(status_code=400, detail="MFA non inizializzato.")
+
+    secret = decrypt_secret(secret_row.encrypted_secret)
+    valid = verify_code(secret, payload.code)
+
+    if valid and not user.mfa_enabled:
+        user.mfa_enabled = True
+    db.add(EventLog(user_id=user.id, event_type="MFA_VERIFY", success=valid,
+                    ip=(payload.context.ip if payload.context else None) if hasattr(payload, "context") and payload.context else None,
+                    device=(payload.context.device_id if payload.context else None) if hasattr(payload, "context") and payload.context else None))
+    db.commit()
+    return MFAVerifyOut(valid=bool(valid))
+
+@app.post("/risk/score", response_model=RiskScoreOut)
+def risk_score(payload: RiskScoreIn, db: Session = Depends(get_db)):
+    user = None
+    last_ip = None
+    mfa_enabled = False
+    if payload.username:
+        user = db.query(User).filter(User.username == payload.username).one_or_none()
+        if user:
+            last_ip = user.last_ip
+            mfa_enabled = user.mfa_enabled
+
+    risk, reasons = compute_risk(payload.context.model_dump(), zxcvbn_score=payload.signals.get("zxcvbn_score", 3),
+                                 pwned=payload.signals.get("pwned", False),
+                                 mfa_enabled=mfa_enabled,
+                                 last_ip=last_ip)
+    return RiskScoreOut(risk_score=risk, reasons=reasons)
+
+5) Avvio su Replit
+
+Crea un nuovo Repl Python.
+
+Aggiungi i file come sopra.
+
+Crea .env partendo da .env.example e compila i valori.
+
+Replit spesso rileva requirements.txt automaticamente; altrimenti apri la shell e:
+
+pip install -r requirements.txt
+
+
+Comando di run (impostalo in Run):
+
+uvicorn main:app --host 0.0.0.0 --port 8000
+
+
+Apri /docs per la UI Swagger.
+
+6) Prove rapide (curl)
+
+Analisi password
+
+curl -sS -X POST http://localhost:8000/password/assess \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"alice","password":"Password123!","context":{"ip":"203.0.113.5","device_id":"macbook-pro"}}' | jq
+
+
+Setup MFA (ottieni QR in base64)
+
+curl -sS -X POST http://localhost:8000/mfa/setup \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"alice"}' | jq -r '.provisioning_uri'
+
+
+Verifica MFA
+
+curl -sS -X POST http://localhost:8000/mfa/verify \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"alice","code":"123456","context":{"ip":"203.0.113.5"}}'
+
+
+Risk score stand‑alone
+
+curl -sS -X POST http://localhost:8000/risk/score \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"alice","context":{"ip":"198.51.100.7","device_id":"new-phone"}, "signals":{"zxcvbn_score":1,"pwned":true}}' | jq
+
+7) Come estendere (roadmap rapida)
+
+PostgreSQL: imposta DATABASE_URL=postgresql+psycopg2://... e aggiungi psycopg2-binary ai requirements.
+
+Rate limiting & CORS: integra slowapi e fastapi.middleware.cors.
+
+Geo-context: collega un servizio di geoIP (server-side) e inserisci distanza dal solito ASN/Paese nel risk engine.
+
+Policy engine: sposta le regole in YAML versionate e rendi gli esiti “explainable”.
+
+Audit: invia EventLog anche a un sink immutabile (es. append-only log o SIEM).
+
+Se ti va, nel prossimo passo preparo un seed di dati + test e una piccola pagina HTML che chiama gli endpoint (per demo MFA e valutazione password). Oppure cuciamo le API sul resto del tuo sistema.
