@@ -134,13 +134,13 @@ button:hover { filter:brightness(1.1); transform:translateY(-2px); }
   <div class="subtitle">Identity Defense Engine • password intelligence • policy • MFA</div>
 
   <div class="container">
-    <label for="user">Username (opzionale)</label>
-    <input type="text" id="user" placeholder="es. alice">
+    <label for="user">Username (optional)</label>
+    <input type="text" id="user" placeholder="e.g. alice">
 
-    <label for="pw">Password di test</label>
-    <input type="password" id="pw" placeholder="Inserisci una password..." required>
+    <label for="pw">Test Password</label>
+    <input type="password" id="pw" placeholder="Enter a password..." required>
 
-    <button id="analyzeBtn">Analizza Sicurezza</button>
+    <button id="analyzeBtn">Analyze Security</button>
     <div id="result"></div>
     <div class="footer">API Docs → <a href="/docs" target="_blank">/docs</a></div>
   </div>
@@ -150,10 +150,10 @@ document.getElementById("analyzeBtn").addEventListener("click", async ()=>{
   const pw=document.getElementById("pw").value.trim();
   const username=document.getElementById("user").value.trim();
   const result=document.getElementById("result");
-  if(!pw){result.innerText="Inserisci una password."; result.style.display="block"; return;}
+  if(!pw){result.innerText="Enter a password."; result.style.display="block"; return;}
 
   result.style.display="block";
-  result.innerText="⏳ Analisi in corso...";
+  result.innerText="⏳ Analysis in progress...";
 
   try{
     const res=await fetch("/password/assess",{
@@ -164,13 +164,13 @@ document.getElementById("analyzeBtn").addEventListener("click", async ()=>{
     const data=await res.json();
     result.innerHTML=`
       <strong>Score:</strong> ${data.zxcvbn_score}/4<br>
-      <strong>Entropia:</strong> ${data.entropy_bits.toFixed(2)} bit<br>
-      <strong>Compromessa:</strong> ${data.pwned?"Sì ⚠️":"No ✅"}<br>
-      <strong>Rischio:</strong> ${data.risk_score.toFixed(1)} / 100<br>
-      <strong>Policy:</strong> ${data.policy_results.filter(p=>p.passed).length}/${data.policy_results.length} conformi
+      <strong>Entropy:</strong> ${data.entropy_bits.toFixed(2)} bit<br>
+      <strong>Breached:</strong> ${data.pwned?"Yes ⚠️":"No ✅"}<br>
+      <strong>Risk:</strong> ${data.risk_score.toFixed(1)} / 100<br>
+      <strong>Policy:</strong> ${data.policy_results.filter(p=>p.passed).length}/${data.policy_results.length} compliant
     `;
   }catch(e){
-    result.innerText="❌ Errore di connessione al motore PERSEUS.";
+    result.innerText="❌ Connection error to PERSEUS engine.";
   }
 });
 </script>
