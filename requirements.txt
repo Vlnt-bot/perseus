@@ -9,14 +9,5 @@ pyotp
 qrcode[pil]
 cryptography
 python-multipart
-cryptography
-fastapi
-httpx
-pydantic
-pydantic-settings
-pyotp
-python-multipart
-qrcode[pil]
-sqlalchemy
-uvicorn[standard]
-zxcvbn
+psycopg2-binary
+psycopg2-binary
