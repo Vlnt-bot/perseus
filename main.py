@@ -2,6 +2,8 @@ import os
 import math
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 from db import Base, engine, get_db
 from models import User, MFASecret, EventLog
@@ -18,6 +20,18 @@ from zxcvbn import zxcvbn
 from totp import create_secret, encrypt_secret, decrypt_secret, provisioning_uri, qr_base64, verify_code
 
 app = FastAPI(title="PERSEUS", version="0.1.0")
+
+# CORS configuration (safe for production)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# UI statica (non toccare / e /health)
+app.mount("/ui", StaticFiles(directory="static", html=True), name="ui")
 
 Base.metadata.create_all(bind=engine)
 
