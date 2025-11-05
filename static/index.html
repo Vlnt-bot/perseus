@@ -2,205 +2,177 @@
 <html lang="it">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Cache-Control" content="no-store, max-age=0, must-revalidate" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>PERSEUS — Identity Defense Engine</title>
 
-<!-- Font Orbitron -->
-<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700;800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700;800&family=Inter:wght@400;500&display=swap" rel="stylesheet">
 
 <style>
+:root {
+  --bg1:#090d1a;
+  --bg2:#0b1224;
+  --accent1:#7c3aed;
+  --accent2:#06b6d4;
+  --text:#e2e8f0;
+  --muted:#9ca3af;
+}
 body {
-  background:#0b1020;
-  color:#e2e8f0;
-  font-family:'Segoe UI',sans-serif;
+  margin:0;
+  min-height:100vh;
+  background:radial-gradient(circle at 20% 30%, var(--bg2) 0%, var(--bg1) 80%);
+  font-family:'Inter',sans-serif;
+  color:var(--text);
   display:flex;
   flex-direction:column;
   align-items:center;
   justify-content:center;
-  min-height:100vh;
-  margin:0;
-  padding:24px;
+  overflow:hidden;
 }
 
-/* Titolo PERSEUS */
+/* Titolo */
 h1 {
   font-family:'Orbitron',sans-serif;
-  font-size:34px;
-  background:linear-gradient(90deg,#7c3aed,#06b6d4);
+  font-size:48px;
+  letter-spacing:2px;
+  background:linear-gradient(90deg,var(--accent1),var(--accent2));
   -webkit-background-clip:text;
-  background-clip:text;
   color:transparent;
-  margin-bottom:12px;
-  letter-spacing:1px;
-  text-align:center;
+  animation:glowPulse 4s ease-in-out infinite;
 }
-.sub {
-  color:#9ca3af;
-  font-size:14px;
-  margin-bottom:24px;
+@keyframes glowPulse {
+  0%,100% { text-shadow:0 0 5px rgba(124,58,237,0.5),0 0 20px rgba(6,182,212,0.2); }
+  50% { text-shadow:0 0 10px rgba(124,58,237,0.7),0 0 40px rgba(6,182,212,0.4); }
 }
 
-/* Box */
-form {
-  position:relative;
-  background:#0f172a;
-  padding:30px 40px;
-  border-radius:14px;
+.subtitle {
+  font-size:15px;
+  color:var(--muted);
+  margin-bottom:40px;
+  letter-spacing:0.5px;
+}
+
+/* Box principale */
+.container {
+  background:rgba(15,23,42,0.85);
   border:1px solid rgba(255,255,255,0.05);
-  box-shadow:0 0 25px rgba(0,0,0,0.25);
+  border-radius:16px;
+  padding:32px 40px;
+  width:360px;
+  position:relative;
   overflow:hidden;
-  width:340px;
+  box-shadow:0 0 30px rgba(0,0,0,0.4);
 }
-
-/* Neon border */
-form::before {
+.container::before {
   content:"";
   position:absolute;
-  top:0; left:0; right:0; bottom:0;
-  border-radius:14px;
-  border:2px solid transparent;
-  background:linear-gradient(90deg,#7c3aed,#06b6d4) border-box;
-  -webkit-mask:
-    linear-gradient(#fff 0 0) padding-box,
-    linear-gradient(#fff 0 0);
-  -webkit-mask-composite: xor;
-  mask-composite: exclude;
-  pointer-events:none;
-  animation:neonPulse 4s ease-in-out infinite;
-  opacity:0.8;
+  inset:0;
+  border-radius:16px;
+  background:linear-gradient(120deg,var(--accent1),var(--accent2),var(--accent1));
+  opacity:0.2;
+  filter:blur(25px);
+  z-index:-1;
 }
-@keyframes neonPulse { 0%,100% {opacity:0.3;} 50% {opacity:0.9;} }
 
 label {
   display:block;
-  font-size:12px;
-  color:#9ca3af;
+  font-size:13px;
+  color:var(--muted);
   margin-bottom:6px;
 }
-input[type=text], input[type=password] {
-  padding:10px 14px;
-  border-radius:10px;
-  border:1px solid #1f2a44;
-  background:#111827;
-  color:#e2e8f0;
+input {
   width:100%;
-  font-size:16px;
-  margin-bottom:12px;
-  transition:border-color .3s ease, box-shadow .3s ease;
+  padding:10px 14px;
+  border:none;
+  border-radius:10px;
+  background:#111827;
+  color:var(--text);
+  margin-bottom:14px;
+  font-size:15px;
+  box-shadow:inset 0 0 4px rgba(0,0,0,0.3);
 }
-input[type=text]:focus, input[type=password]:focus {
-  border-color:#06b6d4;
-  box-shadow:0 0 10px rgba(6,182,212,0.4);
-  outline:none;
-}
+input:focus { outline:1px solid var(--accent2); }
 
-/* Pulsante */
 button {
   width:100%;
-  background:linear-gradient(90deg,#7c3aed,#06b6d4);
+  padding:12px;
   border:none;
-  color:white;
-  padding:10px;
   border-radius:10px;
   font-weight:600;
+  font-family:'Inter',sans-serif;
+  color:white;
   cursor:pointer;
-  transition:all .3s ease;
+  background:linear-gradient(90deg,var(--accent1),var(--accent2));
+  transition:transform .2s ease, filter .2s ease;
 }
-button:hover { filter:brightness(1.1); transform:translateY(-1px); }
+button:hover { filter:brightness(1.1); transform:translateY(-2px); }
 
-/* Output */
 #result {
-  margin-top:16px;
-  background:#111827;
-  padding:12px;
-  border-radius:10px;
+  margin-top:20px;
+  padding:16px;
+  border-radius:12px;
+  background:rgba(255,255,255,0.05);
   font-size:14px;
-  color:#cbd5e1;
+  line-height:1.5;
+  color:#d1d5db;
   display:none;
-  word-wrap:break-word;
 }
-strong { color:#06b6d4; }
 
+/* Footer */
 .footer {
-  margin-top:16px;
+  margin-top:25px;
   font-size:12px;
   color:#64748b;
   text-align:center;
 }
-.footer a { color:#06b6d4; text-decoration:none; }
+.footer a { color:var(--accent2); text-decoration:none; }
 .footer a:hover { text-decoration:underline; }
 </style>
 </head>
 
 <body>
   <h1>PERSEUS</h1>
-  <div class="sub">Identity Defense Engine • password intelligence • policy • MFA</div>
+  <div class="subtitle">Identity Defense Engine • password intelligence • policy • MFA</div>
 
-  <form id="perseusForm" autocomplete="off">
+  <div class="container">
     <label for="user">Username (opzionale)</label>
     <input type="text" id="user" placeholder="es. alice">
 
     <label for="pw">Password di test</label>
     <input type="password" id="pw" placeholder="Inserisci una password..." required>
 
-    <button type="submit">Analizza Sicurezza</button>
+    <button id="analyzeBtn">Analizza Sicurezza</button>
     <div id="result"></div>
-    <div class="footer">API Docs → <a href="/docs" target="_blank" rel="noopener">/docs</a></div>
-  </form>
+    <div class="footer">API Docs → <a href="/docs" target="_blank">/docs</a></div>
+  </div>
 
 <script>
-(function ensureDeviceId(){
-  try {
-    if(!localStorage.getItem('perseus_device')){
-      const a = new Uint8Array(16);
-      (window.crypto||window.msCrypto).getRandomValues(a);
-      const id = Array.from(a).map(b=>b.toString(16).padStart(2,'0')).join('');
-      localStorage.setItem('perseus_device', id);
-    }
-  } catch(e) { /* no-op */ }
-})();
+document.getElementById("analyzeBtn").addEventListener("click", async ()=>{
+  const pw=document.getElementById("pw").value.trim();
+  const username=document.getElementById("user").value.trim();
+  const result=document.getElementById("result");
+  if(!pw){result.innerText="Inserisci una password."; result.style.display="block"; return;}
 
-const form = document.getElementById("perseusForm");
-const resultBox = document.getElementById("result");
+  result.style.display="block";
+  result.innerText="⏳ Analisi in corso...";
 
-form.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const pw = document.getElementById("pw").value.trim();
-  const username = (document.getElementById("user").value || "").trim();
-  if (!pw) return;
-
-  const deviceId = localStorage.getItem('perseus_device') || "web-client";
-  resultBox.style.display = "block";
-  resultBox.innerHTML = "⏳ Analisi in corso...";
-
-  const payload = { password: pw, context: { device_id: deviceId } };
-  if (username) payload.username = username;
-
-  try {
-    const res = await fetch("/password/assess", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
+  try{
+    const res=await fetch("/password/assess",{
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({password:pw,username:username||"anonymous",context:{device_id:"ui"}})
     });
-    if (!res.ok) throw new Error("HTTP " + res.status);
-    const data = await res.json();
-
-    const passed = (data.policy_results || []).filter(p => p.passed).length;
-    const total = (data.policy_results || []).length;
-
-    resultBox.innerHTML = `
+    const data=await res.json();
+    result.innerHTML=`
       <strong>Score:</strong> ${data.zxcvbn_score}/4<br>
-      <strong>Entropia:</strong> ${Number(data.entropy_bits).toFixed(2)} bit<br>
-      <strong>Compromessa:</strong> ${data.pwned ? "Sì ⚠️" : "No ✅"}<br>
-      <strong>Rischio:</strong> ${Number(data.risk_score).toFixed(1)} / 100<br>
-      <strong>Policy:</strong> ${passed} / ${total} conformi
+      <strong>Entropia:</strong> ${data.entropy_bits.toFixed(2)} bit<br>
+      <strong>Compromessa:</strong> ${data.pwned?"Sì ⚠️":"No ✅"}<br>
+      <strong>Rischio:</strong> ${data.risk_score.toFixed(1)} / 100<br>
+      <strong>Policy:</strong> ${data.policy_results.filter(p=>p.passed).length}/${data.policy_results.length} conformi
     `;
-  } catch (err) {
-    resultBox.innerHTML = "❌ Errore di connessione con il motore PERSEUS.";
+  }catch(e){
+    result.innerText="❌ Errore di connessione al motore PERSEUS.";
   }
 });
 </script>
-
 </body>
 </html>
