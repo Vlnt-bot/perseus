@@ -39,10 +39,17 @@ def password_assess(payload: PasswordAssessIn, db: Session = Depends(get_db)):
 
     username = payload.username or "anonymous"
     user = db.query(User).filter(User.username == username).one_or_none()
+    
+    if not user and username != "anonymous":
+        user = User(username=username)
+        db.add(user)
+        db.flush()
+    
     last_ip = user.last_ip if user else None
+    last_device = user.last_device if user else None
     mfa_enabled = bool(user and user.mfa_enabled)
 
-    risk, reasons = compute_risk(payload.context.model_dump() if payload.context else {}, score, pwned, mfa_enabled, last_ip)
+    risk, reasons = compute_risk(payload.context.model_dump() if payload.context else {}, score, pwned, mfa_enabled, last_ip, last_device)
 
     rec = []
     if pwned:
@@ -53,6 +60,12 @@ def password_assess(payload: PasswordAssessIn, db: Session = Depends(get_db)):
         rec.append("Abilita MFA per ridurre il rischio identitario.")
     if any(f["code"] in ("REPEAT","SEQUENCE","KEYBOARD") for f in flags):
         rec.append("Evita sequenze e percorsi da tastiera prevedibili.")
+
+    if user and payload.context:
+        if payload.context.ip:
+            user.last_ip = payload.context.ip
+        if payload.context.device_id:
+            user.last_device = payload.context.device_id
 
     db.add(EventLog(
         user_id=user.id if user else None,
@@ -123,8 +136,14 @@ def mfa_verify(payload: MFAVerifyIn, db: Session = Depends(get_db)):
     secret = decrypt_secret(secret_row.encrypted_secret)
     valid = verify_code(secret, payload.code)
 
-    if valid and not user.mfa_enabled:
-        user.mfa_enabled = True
+    if valid:
+        if not user.mfa_enabled:
+            user.mfa_enabled = True
+        if payload.context:
+            if payload.context.ip:
+                user.last_ip = payload.context.ip
+            if payload.context.device_id:
+                user.last_device = payload.context.device_id
     
     db.add(EventLog(
         user_id=user.id,
@@ -141,11 +160,13 @@ def mfa_verify(payload: MFAVerifyIn, db: Session = Depends(get_db)):
 def risk_score(payload: RiskScoreIn, db: Session = Depends(get_db)):
     user = None
     last_ip = None
+    last_device = None
     mfa_enabled = False
     if payload.username:
         user = db.query(User).filter(User.username == payload.username).one_or_none()
         if user:
             last_ip = user.last_ip
+            last_device = user.last_device
             mfa_enabled = user.mfa_enabled
 
     risk, reasons = compute_risk(
@@ -153,6 +174,7 @@ def risk_score(payload: RiskScoreIn, db: Session = Depends(get_db)):
         zxcvbn_score=payload.signals.get("zxcvbn_score", 3),
         pwned=payload.signals.get("pwned", False),
         mfa_enabled=mfa_enabled,
-        last_ip=last_ip
+        last_ip=last_ip,
+        last_device=last_device
     )
     return RiskScoreOut(risk_score=risk, reasons=reasons)

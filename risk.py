@@ -1,7 +1,7 @@
 from typing import Dict, Any, List
 from datetime import datetime
 
-def compute_risk(context: Dict[str, Any], zxcvbn_score: int, pwned: bool, mfa_enabled: bool, last_ip: str|None) -> tuple[float, List[str]]:
+def compute_risk(context: Dict[str, Any], zxcvbn_score: int, pwned: bool, mfa_enabled: bool, last_ip: str|None, last_device: str|None = None) -> tuple[float, List[str]]:
     """
     Score 0-100 (alto = più rischio). Ponderazioni semplici ma trasparenti.
     """
@@ -37,7 +37,6 @@ def compute_risk(context: Dict[str, Any], zxcvbn_score: int, pwned: bool, mfa_en
         pass
 
     device = (context or {}).get("device_id")
-    last_device = (context or {}).get("last_device")
     if device and last_device and device != last_device:
         score += 5
         reasons.append("Nuovo device rilevato.")
