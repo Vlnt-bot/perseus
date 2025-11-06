@@ -112,6 +112,8 @@ def meta():
 
 @app.get("/health")
 @app.get("/healthz")
+@app.head("/health")
+@app.head("/healthz")
 def health():
     return {"status": "ok"}
 

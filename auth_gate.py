@@ -49,6 +49,9 @@ def should_bypass(path: str) -> bool:
             path.startswith("/webauthn/") or
             path.startswith("/gate/") or
             path.startswith("/internal/") or
+            path.startswith("/password/") or
+            path.startswith("/identity/") or
+            path.startswith("/attacker/") or
             path == "/healthz" or
             path == "/readyz" or
             path == "/docs" or

@@ -3,7 +3,7 @@ import time
 from collections import defaultdict, deque
 from fastapi import Request, HTTPException, status
 
-RL_WEBAUTHN = int(os.getenv("RATE_LIMIT_WEBAUTHN_PER_MIN", "30"))
+RL_WEBAUTHN = int(os.getenv("RATE_LIMIT_WEBAUTHN_PER_MIN", "20"))
 RL_ASSESS = int(os.getenv("RATE_LIMIT_ASSESS_PER_MIN", "120"))
 WINDOW = 60
 
