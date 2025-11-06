@@ -135,6 +135,17 @@ button:hover { filter:brightness(1.1); transform:translateY(-2px); }
 .badges{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px}
 .badge{font-size:12px;padding:4px 8px;border-radius:8px;background:#111827;border:1px solid rgba(255,255,255,.06);color:#cbd5e1}
 .recs{font-size:13px;color:#cbd5e1;margin:8px 0 0 14px}
+
+/* === RBA Decision Card === */
+.rba-title { font-family:'Orbitron',sans-serif; font-size:18px; letter-spacing:.5px; margin:0 0 12px }
+.rba-banner { border-radius:12px; padding:12px; border:1px solid rgba(255,255,255,.06); background:rgba(255,255,255,.05); margin-bottom:10px }
+.rba-allow    { background:rgba(34,197,94,.12);  border-color:rgba(34,197,94,.35); }
+.rba-mfa      { background:rgba(59,130,246,.12); border-color:rgba(59,130,246,.35); }
+.rba-throttle { background:rgba(245,158,11,.12); border-color:rgba(245,158,11,.35); }
+.rba-block    { background:rgba(239,68,68,.12);  border-color:rgba(239,68,68,.35); }
+.rba-small { font-size:12px; color:#94a3b8; }
+.rba-row { display:flex; align-items:center; justify-content:space-between; gap:10px }
+.rba-toggle { display:flex; align-items:center; gap:8px; font-size:12px; color:#9ca3af; margin:8px 0 10px }
 </style>
 </head>
 
@@ -173,6 +184,25 @@ button:hover { filter:brightness(1.1); transform:translateY(-2px); }
     <button id="checkReadinessBtn" style="margin-top:8px">Check Readiness</button>
 
     <ul class="recs" id="pkRecs"></ul>
+  </div>
+
+  <div class="container" id="rbaCard">
+    <div class="rba-title">RBA Decision</div>
+    <div id="rbaBanner" class="rba-banner"><strong>Status:</strong> —</div>
+
+    <div class="rba-row">
+      <div class="rba-small" id="rbaLevel">Level: —</div>
+      <div class="rba-small" id="rbaTimer"></div>
+    </div>
+
+    <div class="badges" id="rbaReasons"></div>
+
+    <label class="rba-toggle">
+      <input type="checkbox" id="simulateFail">
+      Simulate failed attempt
+    </label>
+
+    <button id="checkRBA" style="margin-top:6px">Check Decision</button>
   </div>
 
 <script>
@@ -262,6 +292,101 @@ document.getElementById("checkReadinessBtn")?.addEventListener("click", ()=>{
   const username = (document.getElementById("user")?.value)||"";
   renderReadiness(username);
 });
+
+function rbaClassForAction(act){
+  const base = "rba-banner ";
+  if(act==="block") return base+"rba-block";
+  if(act==="throttle") return base+"rba-throttle";
+  if(act==="mfa") return base+"rba-mfa";
+  return base+"rba-allow";
+}
+function rbaCapitalize(s){ return s ? (s[0].toUpperCase()+s.slice(1)) : s; }
+
+let rbaTimerInterval = null;
+
+async function renderRBA(username, simulateFailure){
+  const u = (username||"").trim() || "anonymous";
+  const deviceId = localStorage.getItem('perseus_device') || "web-client";
+  const payload = { username: u, success: !simulateFailure, context: { device_id: deviceId } };
+
+  const banner = document.getElementById("rbaBanner");
+  const levelEl = document.getElementById("rbaLevel");
+  const timerEl = document.getElementById("rbaTimer");
+  const reasonsBox = document.getElementById("rbaReasons");
+
+  if(rbaTimerInterval) {
+    clearInterval(rbaTimerInterval);
+    rbaTimerInterval = null;
+  }
+
+  banner.className = "rba-banner";
+  banner.innerHTML = "<strong>Status:</strong> …";
+  levelEl.textContent = "Level: —";
+  timerEl.textContent = "";
+  reasonsBox.innerHTML = "";
+
+  try{
+    const res = await fetch("/rba/decision", {
+      method:"POST",
+      headers:{ "Content-Type":"application/json" },
+      body: JSON.stringify(payload)
+    });
+    if(!res.ok) throw new Error("HTTP "+res.status);
+    const data = await res.json();
+
+    const action = (data.action||"allow").toLowerCase();
+    const level  = (data.level||"low").toLowerCase();
+    const thr    = Number(data.throttle_seconds||0);
+    const blk    = Number(data.block_seconds||0);
+    banner.className = rbaClassForAction(action);
+    banner.innerHTML = `<strong>Status:</strong> ${action.toUpperCase()}`;
+
+    levelEl.textContent = `Level: ${rbaCapitalize(level)}`;
+
+    (data.reasons||[]).forEach(r=>{
+      const b = document.createElement("span");
+      b.className = "badge";
+      b.textContent = r;
+      reasonsBox.appendChild(b);
+    });
+
+    let remain = blk>0 ? blk : thr;
+    if(remain>0){
+      const kind = blk>0 ? "Block" : "Throttle";
+      timerEl.textContent = `${kind}: ${remain}s`;
+      rbaTimerInterval = setInterval(()=>{
+        remain -= 1;
+        if(remain <= 0){
+          timerEl.textContent = "";
+          clearInterval(rbaTimerInterval);
+          rbaTimerInterval = null;
+          return;
+        }
+        timerEl.textContent = `${kind}: ${remain}s`;
+      }, 1000);
+    }
+  }catch(e){
+    banner.className = "rba-banner rba-throttle";
+    banner.innerHTML = "<strong>Status:</strong> ERROR";
+    levelEl.textContent = "Level: —";
+    timerEl.textContent = "";
+  }
+}
+
+document.getElementById("checkRBA")?.addEventListener("click", ()=>{
+  const u = document.getElementById("user")?.value || "";
+  const simulate = !!document.getElementById("simulateFail")?.checked;
+  renderRBA(u, simulate);
+});
+
+const analyzeBtn = document.getElementById("analyzeBtn");
+if(analyzeBtn){
+  const originalListener = analyzeBtn.onclick;
+  analyzeBtn.addEventListener("click", ()=>{
+    const u = document.getElementById("user")?.value || "";
+    setTimeout(()=>renderRBA(u, false), 150);
+  });
+}
 </script>
 </body>
 </html>

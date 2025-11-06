@@ -68,6 +68,14 @@ PERSEUS is a comprehensive password security analysis and multi-factor authentic
   - X-Forwarded-For / X-Real-IP support for proxy environments
   - Configurable via environment variables (STUFF_*)
   - Returns action (allow|mfa|throttle|block), level, reasons, and countdown timers
+- **RBA Decision UI Widget** (2025-11-06)
+  - New card in web UI for real-time RBA decisions
+  - Color-coded status banner: green (allow), blue (mfa), orange (throttle), red (block)
+  - Live countdown timer for throttle/block durations
+  - Reasons displayed as badges
+  - "Simulate failed attempt" toggle for testing
+  - Auto-refresh after password analysis (success=true)
+  - Manual "Check Decision" button
 - All features verified working correctly by architect review
 
 ## Project Architecture
@@ -98,8 +106,15 @@ PERSEUS is a comprehensive password security analysis and multi-factor authentic
 - `GET /ui` - Interactive web UI with LYRAS color scheme
   - Features: password analysis, real-time results, device tracking
   - **Passkey Readiness Card**: visual display of phishing-resistance score, fallback risk, fallback methods badges, and security recommendations
-  - Automatic readiness check after password analysis
-  - Manual "Check Readiness" button for independent assessment
+    - Automatic readiness check after password analysis
+    - Manual "Check Readiness" button for independent assessment
+  - **RBA Decision Card**: real-time risk-based authentication decisions
+    - Color-coded status: ALLOW (green), MFA (blue), THROTTLE (orange), BLOCK (red)
+    - Live countdown timer for throttle/block durations
+    - Reasons displayed as badges (window_attempts, distinct_users, failure_rate)
+    - "Simulate failed attempt" toggle for testing scenarios
+    - Auto-refresh after password analysis with success=true
+    - Manual "Check Decision" button for independent testing
 
 ### Health Check
 - `GET /` - API status and documentation links
