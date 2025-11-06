@@ -192,6 +192,7 @@ document.getElementById("analyzeBtn").addEventListener("click", async ()=>{
       body:JSON.stringify({password:pw,username:username||"anonymous",context:{device_id:"ui"}})
     });
     const data=await res.json();
+    const ok = (data.policy_results||[]).filter(p=>p.passed).map(p=>p.framework.replace(/_/g,' ')).join(", ");
     result.innerHTML=`
       <strong>Score:</strong> ${data.zxcvbn_score}/4<br>
       <strong>Entropy:</strong> ${data.entropy_bits.toFixed(2)} bit<br>
@@ -199,6 +200,9 @@ document.getElementById("analyzeBtn").addEventListener("click", async ()=>{
       <strong>Risk:</strong> ${data.risk_score.toFixed(1)} / 100<br>
       <strong>Policy:</strong> ${data.policy_results.filter(p=>p.passed).length}/${data.policy_results.length} compliant
     `;
+    if(ok){
+      result.innerHTML += `<br><strong>Compliant frameworks:</strong> ${ok}`;
+    }
   }catch(e){
     result.innerText="❌ Connection error to PERSEUS engine.";
   }
