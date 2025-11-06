@@ -26,6 +26,7 @@ from security import record_and_decide
 from fingerprint import update_identity_profile, compute_anomaly
 from webauthn import begin_registration, complete_registration, begin_auth, complete_auth
 from fido2.utils import websafe_encode
+from auth_gate import gate_middleware, handle_login
 
 app = FastAPI(title="PERSEUS", version="0.1.0")
 
@@ -40,6 +41,8 @@ app.add_middleware(
 
 
 Base.metadata.create_all(bind=engine)
+
+app.middleware("http")(gate_middleware)
 
 def _client_ip(req: Request, fallback: str | None = None) -> str:
     xff = req.headers.get("x-forwarded-for")
@@ -76,6 +79,10 @@ def phishing_resistance(passkeys: bool, sms: bool, totp: bool) -> int:
     if totp:
         score -= 10
     return max(0, min(100, score))
+
+@app.get("/meta")
+def meta():
+    return {"status": "PERSEUS API running", "health": "/health", "docs": "/docs"}
 
 @app.get("/health")
 def health():
@@ -579,5 +586,9 @@ def webauthn_auth_finish(payload: dict, db: Session = Depends(get_db)):
         cred.sign_count = new_sign_count
         db.commit()
     return {"authenticated": bool(ok)}
+
+@app.api_route("/login", methods=["GET","POST"])
+async def preview_login(request: Request):
+    return await handle_login(request)
 
 app.mount("/", StaticFiles(directory="static", html=True), name="ui")
