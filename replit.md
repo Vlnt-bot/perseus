@@ -13,6 +13,7 @@ The system features a Web UI served at `/ui` with a **LYRAS color scheme** (purp
 - Real-time password analysis display.
 - **Passkey Readiness Card** with visual meters for phishing-resistance score and fallback risk, showing active authentication methods.
 - **RBA Decision Card** providing real-time risk-based authentication decisions with color-coded status, live countdowns, and reasons.
+- **Identity Anomaly Card** displaying behavioral anomaly scores (0-100) with explainable reasons, auto-refreshing after password analysis.
 
 ### Technical Implementations
 - **FastAPI Backend**: Provides a fully functional REST API with Swagger documentation and CORS enabled.
