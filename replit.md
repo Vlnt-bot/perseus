@@ -12,13 +12,14 @@ PERSEUS is a comprehensive password security analysis and multi-factor authentic
 - ✅ Policy compliance simulator (NIST SP 800-63B, ISO 27001, PCI DSS)
 - ✅ Dynamic risk scoring engine with full contextual anomaly detection
 - ✅ TOTP-based MFA with encrypted secrets
+- ✅ **Passkey Readiness & Fallback Risk Analysis** (NEW)
 - ✅ PostgreSQL database (production-ready)
 - ✅ Complete REST API with Swagger documentation
 - ✅ CORS enabled for cross-origin requests
 - ✅ Persistent user state tracking (IP, device, MFA status)
 - ✅ Comprehensive event logging and audit trail
 
-## Recent Changes (2025-11-05)
+## Recent Changes (2025-11-06)
 - Initial project setup with all core modules
 - Implemented all security analysis features
 - Configured environment secrets for secure operation
@@ -31,6 +32,11 @@ PERSEUS is a comprehensive password security analysis and multi-factor authentic
 - Configured CORS middleware for cross-origin API access
 - Mounted static files on `/ui` endpoint
 - UI features: password analysis with real-time results display
+- **Added Passkey Readiness & Fallback Risk Analysis** (2025-11-06)
+  - New AuthConfig model for tracking authentication methods
+  - GET /passkeys/readiness and POST /passkeys/config endpoints
+  - Calculates fallback_risk (0-100) and phishing_resistance_score (0-100)
+  - Provides recommendations for improving authentication security
 - All features verified working correctly by architect review
 
 ## Project Architecture
@@ -38,7 +44,7 @@ PERSEUS is a comprehensive password security analysis and multi-factor authentic
 ### Core Modules
 - **main.py**: FastAPI application with REST endpoints, CORS, and static file serving
 - **db.py**: SQLAlchemy database configuration
-- **models.py**: Database models (User, MFASecret, EventLog)
+- **models.py**: Database models (User, MFASecret, EventLog, AuthConfig)
 - **schemas.py**: Pydantic schemas for API validation
 - **hibp.py**: Have I Been Pwned breach checker with k-anonymity
 - **patterns.py**: Advanced password pattern analysis
@@ -51,6 +57,7 @@ PERSEUS is a comprehensive password security analysis and multi-factor authentic
 - **users**: User accounts with MFA status tracking
 - **mfa_secrets**: Encrypted TOTP secrets (Fernet encryption)
 - **event_logs**: Security audit trail (no sensitive data logged)
+- **auth_config**: Passkey and authentication method configuration per user
 
 ## API Endpoints
 
@@ -75,6 +82,13 @@ PERSEUS is a comprehensive password security analysis and multi-factor authentic
 ### Risk Scoring
 - `POST /risk/score` - Standalone risk assessment
   - Returns: risk score (0-100) with reasons
+
+### Passkey Readiness (NEW)
+- `GET /passkeys/readiness?username=...` - Check passkey readiness and fallback risk
+  - Returns: passkeys status, fallback methods, fallback_risk (0-100), phishing_resistance_score (0-100), recommendations
+- `POST /passkeys/config` - Configure authentication methods for a user
+  - Accepts: username, passkeys_registered, totp_enabled, sms_enabled, recovery_codes_enabled
+  - Returns: updated readiness status with risk scores
 
 ## Security Features
 
@@ -108,6 +122,14 @@ Dynamic 0-100 score based on:
 - Secrets never logged or exposed
 - QR code generation for easy setup
 - 30-second time window with ±30s tolerance
+
+### Passkey Readiness & Fallback Risk Analysis
+- **Fallback Risk Score (0-100)**: Measures exposure to phishable authentication fallback methods
+  - Lower is better: passkeys-only = 10-30, SMS enabled = 80-100
+- **Phishing Resistance Score (0-100)**: Measures overall phishing resistance
+  - Higher is better: passkeys = 90-100, TOTP-only = 60, SMS = 10-20
+- Tracks authentication methods: passkeys (FIDO2/WebAuthn), TOTP, SMS, recovery codes
+- Provides actionable recommendations for improving authentication security
 
 ## Environment Configuration
 Required secrets (already configured):
