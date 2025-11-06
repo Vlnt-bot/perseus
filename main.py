@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 from db import Base, engine, get_db
-from models import User, MFASecret, EventLog, AuthConfig, AuthAttempt, WebAuthnCredential, ModuleStatus
+from models import User, MFASecret, EventLog, AuthConfig, AuthAttempt, WebAuthnCredential, WebAuthnChallenge, ModuleStatus
 from schemas import (
     PasswordAssessIn, PasswordAssessOut, PatternFlag,
     MFASetupIn, MFASetupOut, MFAVerifyIn, MFAVerifyOut,
@@ -16,7 +16,8 @@ from schemas import (
     PasskeyConfigIn, PasskeyReadinessOut,
     RBADecisionIn, RBADecisionOut,
     IdentityProfileOut, IdentityAnomalyIn, IdentityAnomalyOut,
-    AttackerViewIn, AttackerViewOut
+    AttackerViewIn, AttackerViewOut,
+    WebAuthnUserIn, WebAuthnOptionsOut, WebAuthnVerifyIn
 )
 from hibp import pwned_password_check
 from patterns import analyze_patterns
@@ -26,10 +27,18 @@ from zxcvbn import zxcvbn
 from totp import create_secret, encrypt_secret, decrypt_secret, provisioning_uri, qr_base64, verify_code
 from security import record_and_decide
 from fingerprint import update_identity_profile, compute_anomaly
-from webauthn import begin_registration, complete_registration, begin_auth, complete_auth
-from fido2.utils import websafe_encode
 from auth_gate import gate_middleware, handle_login
 from constellation import heartbeat_loop
+from webauthn import (
+    generate_registration_options, generate_authentication_options,
+    verify_registration_response, verify_authentication_response,
+)
+from webauthn.helpers.structs import (
+    AuthenticatorSelectionCriteria, UserVerificationRequirement,
+    AttestationConveyancePreference, PublicKeyCredentialDescriptor,
+    PublicKeyCredentialType, RegistrationCredential, AuthenticationCredential,
+)
+from passkeys import rp_info, b64url_encode, b64url_decode
 
 app = FastAPI(title="PERSEUS", version="0.1.0")
 
@@ -558,57 +567,100 @@ def attacker_view(payload: AttackerViewIn):
         suggestions=sugg
     )
 
-@app.post("/webauthn/register/start")
-def webauthn_start_reg(payload: dict, db: Session = Depends(get_db)):
-    username = payload.get("username")
-    user = db.query(User).filter(User.username == username).one_or_none()
+@app.post("/webauthn/register/options", response_model=WebAuthnOptionsOut)
+def webauthn_register_options(payload: WebAuthnUserIn, request: Request, db: Session = Depends(get_db)):
+    rp_id, origin, rp_name = rp_info(request)
+    u = payload.username.strip()
+    if not u:
+        raise HTTPException(status_code=400, detail="Username required")
+    user = db.query(User).filter(User.username==u).one_or_none()
     if not user:
-        user = User(username=username)
+        user = User(username=u)
         db.add(user)
         db.commit()
         db.refresh(user)
-    creds = db.query(WebAuthnCredential).filter(WebAuthnCredential.user_id == user.id).all()
-    opts = begin_registration(username, user.id, creds)
-    return opts
+    creds = db.query(WebAuthnCredential).filter(WebAuthnCredential.user_id==user.id).all()
+    exclude = [PublicKeyCredentialDescriptor(id=b64url_decode(c.credential_id), type=PublicKeyCredentialType.PUBLIC_KEY) for c in creds]
+    options = generate_registration_options(
+        rp_id=rp_id, rp_name=rp_name,
+        user_id=str(user.id).encode(), user_name=u, user_display_name=payload.display_name or u,
+        attestation=AttestationConveyancePreference.NONE,
+        authenticator_selection=AuthenticatorSelectionCriteria(
+            resident_key="preferred", user_verification=UserVerificationRequirement.PREFERRED),
+        exclude_credentials=exclude,
+    )
+    db.add(WebAuthnChallenge(username=u, kind="register", challenge=options.challenge))
+    db.commit()
+    return WebAuthnOptionsOut(publicKey=options.model_dump(by_alias=True))
 
-@app.post("/webauthn/register/finish")
-def webauthn_finish_reg(payload: dict, db: Session = Depends(get_db)):
-    username = payload.get("username")
-    user = db.query(User).filter(User.username == username).one_or_none()
-    cdj, ao = payload.get("clientDataJSON"), payload.get("attestationObject")
-    cred_data, count = complete_registration(user.id, cdj, ao)
-    cred = WebAuthnCredential(user_id=user.id,
-                              credential_id=websafe_encode(cred_data.credential_id),
-                              public_key=cred_data.public_key,
-                              sign_count=count)
-    db.add(cred)
+@app.post("/webauthn/register/verify")
+def webauthn_register_verify(payload: WebAuthnVerifyIn, request: Request, db: Session = Depends(get_db)):
+    rp_id, origin, rp_name = rp_info(request)
+    u = payload.username.strip()
+    user = db.query(User).filter(User.username==u).one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    ch = db.query(WebAuthnChallenge).filter(WebAuthnChallenge.username==u, WebAuthnChallenge.kind=="register").order_by(WebAuthnChallenge.id.desc()).first()
+    if not ch:
+        raise HTTPException(status_code=400, detail="Registration challenge not found")
+    cred = RegistrationCredential.parse_obj(payload.credential)
+    v = verify_registration_response(
+        credential=cred, expected_challenge=ch.challenge,
+        expected_rp_id=rp_id, expected_origin=origin, require_user_verification=True)
+    db.add(WebAuthnCredential(
+        user_id=user.id, credential_id=b64url_encode(v.credential_id),
+        public_key=v.credential_public_key, sign_count=v.sign_count or 0,
+        transports=payload.credential.get("transports") or []))
+    cfg = db.query(AuthConfig).filter(AuthConfig.user_id==user.id).one_or_none()
+    if not cfg:
+        cfg = AuthConfig(user_id=user.id)
+        db.add(cfg)
+    cfg.passkeys_registered = True
+    db.add(EventLog(user_id=user.id, event_type="WEBAUTHN_REGISTER", success=True, details={"rp_id": rp_id}))
     db.commit()
     return {"registered": True}
 
-@app.post("/webauthn/auth/start")
-def webauthn_auth_start(payload: dict, db: Session = Depends(get_db)):
-    username = payload.get("username")
-    user = db.query(User).filter(User.username == username).one_or_none()
-    creds = db.query(WebAuthnCredential).filter(WebAuthnCredential.user_id == user.id).all()
-    opts = begin_auth(user.id, creds)
-    return opts
+@app.post("/webauthn/authenticate/options", response_model=WebAuthnOptionsOut)
+def webauthn_authn_options(payload: WebAuthnUserIn, request: Request, db: Session = Depends(get_db)):
+    rp_id, origin, rp_name = rp_info(request)
+    u = (payload.username or "").strip()
+    if not u:
+        raise HTTPException(status_code=400, detail="Username required")
+    user = db.query(User).filter(User.username==u).one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    creds = db.query(WebAuthnCredential).filter(WebAuthnCredential.user_id==user.id).all()
+    if not creds:
+        raise HTTPException(status_code=400, detail="No passkeys for this user")
+    allow = [PublicKeyCredentialDescriptor(id=b64url_decode(c.credential_id), type=PublicKeyCredentialType.PUBLIC_KEY) for c in creds]
+    options = generate_authentication_options(rp_id=rp_id, allow_credentials=allow, user_verification=UserVerificationRequirement.PREFERRED)
+    db.add(WebAuthnChallenge(username=u, kind="authenticate", challenge=options.challenge))
+    db.commit()
+    return WebAuthnOptionsOut(publicKey=options.model_dump(by_alias=True))
 
-@app.post("/webauthn/auth/finish")
-def webauthn_auth_finish(payload: dict, db: Session = Depends(get_db)):
-    username = payload.get("username")
-    user = db.query(User).filter(User.username == username).one_or_none()
-    cred_id = payload.get("credentialId")
-    cdj = payload.get("clientDataJSON")
-    ad = payload.get("authenticatorData")
-    sig = payload.get("signature")
-    cred = db.query(WebAuthnCredential).filter(WebAuthnCredential.credential_id == cred_id, WebAuthnCredential.user_id == user.id).one_or_none()
+@app.post("/webauthn/authenticate/verify")
+def webauthn_authn_verify(payload: WebAuthnVerifyIn, request: Request, db: Session = Depends(get_db)):
+    rp_id, origin, rp_name = rp_info(request)
+    u = payload.username.strip()
+    user = db.query(User).filter(User.username==u).one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    ch = db.query(WebAuthnChallenge).filter(WebAuthnChallenge.username==u, WebAuthnChallenge.kind=="authenticate").order_by(WebAuthnChallenge.id.desc()).first()
+    if not ch:
+        raise HTTPException(status_code=400, detail="Auth challenge not found")
+    cred = db.query(WebAuthnCredential).filter(WebAuthnCredential.user_id==user.id).first()
     if not cred:
-        raise HTTPException(status_code=404, detail="Credential not found")
-    ok, new_sign_count = complete_auth(user.id, cred_id, cdj, ad, sig, cred.public_key, cred.sign_count)
-    if ok:
-        cred.sign_count = new_sign_count
-        db.commit()
-    return {"authenticated": bool(ok)}
+        raise HTTPException(status_code=400, detail="No stored credential")
+    assertion = AuthenticationCredential.parse_obj(payload.credential)
+    v = verify_authentication_response(
+        credential=assertion, expected_challenge=ch.challenge,
+        expected_rp_id=rp_id, expected_origin=origin,
+        credential_public_key=cred.public_key, credential_current_sign_count=cred.sign_count,
+        require_user_verification=True)
+    cred.sign_count = v.new_sign_count or cred.sign_count
+    db.add(EventLog(user_id=user.id, event_type="WEBAUTHN_AUTH", success=True, details={"rp_id": rp_id}))
+    db.commit()
+    return {"valid": True}
 
 @app.api_route("/login", methods=["GET","POST"])
 async def preview_login(request: Request):
