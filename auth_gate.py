@@ -100,14 +100,6 @@ form {{
   align-items:center;
 }}
 
-label {{
-  font-size:13px;
-  color:#9ca3af;
-  margin-bottom:6px;
-  text-align:left;
-  width:240px;
-}}
-
 input[type=password] {{
   padding:10px 14px;
   border-radius:10px;
@@ -159,14 +151,13 @@ footer {{
 
 @media (max-width: 768px) {{
   h1 {{ font-size:48px; }}
-  label, input[type=password], button {{ width:280px; }}
+  input[type=password], button {{ width:280px; }}
 }}
 </style></head><body>
 
 <h1>PERSEUS</h1>
 
 <form method="POST" action="/login">
-  <label>Access code</label>
   <input name="code" type="password" placeholder="Access code" required>
   <button type="submit">Enter</button>
   <div class="msg">{msg}</div>
