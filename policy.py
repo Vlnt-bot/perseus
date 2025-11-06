@@ -1,37 +1,96 @@
 from typing import List, Dict, Any
 
-def simulate_policies(password: str, username: str|None, pwned: bool, zxcvbn_score: int, pattern_flags: List[Dict]) -> List[Dict[str, Any]]:
+def _wrap(name: str, checks: List[Dict[str, Any]]) -> Dict[str, Any]:
+    return {
+        "framework": name,
+        "passed": all(c.get("passed", False) for c in checks),
+        "checks": checks
+    }
+
+def simulate_policies_v2(
+    password: str,
+    username: str | None,
+    pwned: bool,
+    zxcvbn_score: int,
+    pattern_flags: List[Dict],
+    passkeys_registered: bool,
+    mfa_enabled: bool
+) -> List[Dict[str, Any]]:
     """
-    Semplificato: obiettivo è offrire un "policy simulator" didattico/consultivo.
-    In produzione, collega policy aziendali reali/versionate.
+    Simulatore consultivo (non normativo) aggiornato a NIST SP 800-63-4 e PCI DSS 4.0.1 in modo pragmatico.
+    I 'checks' includono 'evidence' e 'remediation' per explainability.
     """
-    length = len(password)
+    length = len(password or "")
 
-    nist_checks = [
-        {"id":"min_length_8", "desc":"Lunghezza minima 8", "pass": length >= 8},
-        {"id":"no_comp_rules", "desc":"Niente regole artificiali (es. maiuscola obbligatoria)", "pass": True},
-        {"id":"blocklist_pwned", "desc":"Non presente in dataset compromessi", "pass": not pwned},
-        {"id":"dictionary_weak", "desc":"Evitare parole/voci ovvie", "pass": zxcvbn_score >= 3},
-        {"id":"unicode_ok", "desc":"Ammessi caratteri Unicode", "pass": True},
+    # NIST SP 800-63-4 (pragmatic mapping)
+    nist = [
+        {
+            "requirement_id": "nist-pswd-1",
+            "description": "Minimum length ≥ 8 characters",
+            "passed": length >= 8,
+            "evidence": {"length": length},
+            "remediation": "Increase password length (prefer passphrases ≥12)."
+        },
+        {
+            "requirement_id": "nist-breach-1",
+            "description": "Credential not found in known compromises",
+            "passed": not pwned,
+            "evidence": {"pwned": bool(pwned)},
+            "remediation": "Replace compromised password and avoid reuse."
+        },
+        {
+            "requirement_id": "nist-comp-1",
+            "description": "No arbitrary composition rules enforced",
+            "passed": True,
+            "evidence": {},
+            "remediation": "Use length and breach checks rather than forced symbols."
+        },
+        {
+            "requirement_id": "nist-mfa-1",
+            "description": "MFA available / enabled for sensitive actions",
+            "passed": bool(mfa_enabled or passkeys_registered),
+            "evidence": {"mfa_enabled": mfa_enabled, "passkeys": passkeys_registered},
+            "remediation": "Enable MFA or passkeys for step-up verification."
+        },
+        {
+            "requirement_id": "nist-phish-1",
+            "description": "Phishing-resistant methods preferred (e.g., passkeys)",
+            "passed": bool(passkeys_registered),
+            "evidence": {"passkeys": passkeys_registered},
+            "remediation": "Register passkeys (FIDO2/WebAuthn) for critical flows."
+        },
+        {
+            "requirement_id": "nist-strength-1",
+            "description": "Not trivially guessable (strength/entropy acceptable)",
+            "passed": zxcvbn_score >= 3 and len(pattern_flags) == 0,
+            "evidence": {"zxcvbn_score": zxcvbn_score, "flags": [f.get("code") for f in pattern_flags]},
+            "remediation": "Avoid sequences/keyboard walks; use longer passphrases."
+        },
     ]
 
-    iso_checks = [
-        {"id":"length_10+", "desc":"Password ragionevolmente lunga (≥10)", "pass": length >= 10},
-        {"id":"strength_variety", "desc":"Varietà e non-ovvietà", "pass": zxcvbn_score >= 3 and len(pattern_flags) == 0},
-        {"id":"compromise_prevented", "desc":"Blocco credenziali compromesse", "pass": not pwned},
+    # PCI DSS 4.0.1 (pragmatic mapping)
+    pci = [
+        {
+            "requirement_id": "pci-length-1",
+            "description": "Recommended user password length ≥ 12",
+            "passed": length >= 12,
+            "evidence": {"length": length},
+            "remediation": "Aim for 12+ characters (passphrases)."
+        },
+        {
+            "requirement_id": "pci-compromised-1",
+            "description": "Block known compromised credentials",
+            "passed": not pwned,
+            "evidence": {"pwned": bool(pwned)},
+            "remediation": "Enforce breach checks before accepting password."
+        },
+        {
+            "requirement_id": "pci-mfa-1",
+            "description": "Strong authentication available for access to CHD/critical systems",
+            "passed": bool(mfa_enabled or passkeys_registered),
+            "evidence": {"mfa_enabled": mfa_enabled, "passkeys": passkeys_registered},
+            "remediation": "Require MFA or passkeys for cardholder data access."
+        },
     ]
 
-    pci_checks = [
-        {"id":"length_12+", "desc":"Lunghezza consigliata 12+ per account utenti", "pass": length >= 12},
-        {"id":"no_common_pw", "desc":"Evitare password comuni/riusate", "pass": zxcvbn_score >= 3 and not pwned},
-        {"id":"mfa_encouraged", "desc":"MFA disponibile per accessi", "pass": True},
-    ]
-
-    def wrap(name, checks):
-        return {"framework": name,
-                "passed": all(c["pass"] for c in checks),
-                "checks": [{"requirement_id": c["id"], "description": c["desc"], "passed": c["pass"]} for c in checks]}
-
-    return [wrap("NIST_SP_800_63B", nist_checks),
-            wrap("ISO_27001", iso_checks),
-            wrap("PCI_DSS", pci_checks)]
+    return [_wrap("NIST_SP_800_63_4", nist), _wrap("PCI_DSS_4_0_1", pci)]

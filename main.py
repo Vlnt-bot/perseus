@@ -15,7 +15,7 @@ from schemas import (
 )
 from hibp import pwned_password_check
 from patterns import analyze_patterns
-from policy import simulate_policies
+from policy import simulate_policies_v2
 from risk import compute_risk
 from zxcvbn import zxcvbn
 from totp import create_secret, encrypt_secret, decrypt_secret, provisioning_uri, qr_base64, verify_code
@@ -81,8 +81,6 @@ def password_assess(payload: PasswordAssessIn, db: Session = Depends(get_db)):
 
     pwned, count = pwned_password_check(payload.password)
 
-    policies = simulate_policies(payload.password, payload.username, pwned, score, flags)
-
     username = payload.username or "anonymous"
     user = db.query(User).filter(User.username == username).one_or_none()
     
@@ -95,7 +93,34 @@ def password_assess(payload: PasswordAssessIn, db: Session = Depends(get_db)):
     last_device = user.last_device if user else None
     mfa_enabled = bool(user and user.mfa_enabled)
 
+    # Recupera stato passkeys/MFA
+    cfg = None
+    if user:
+        cfg = db.query(AuthConfig).filter(AuthConfig.user_id == user.id).one_or_none()
+
+    passkeys_on = bool(cfg and cfg.passkeys_registered)
+    sms_on = bool(cfg and cfg.sms_enabled)
+
+    # Policy simulator (nuova versione)
+    policies = simulate_policies_v2(
+        payload.password,
+        payload.username,
+        pwned,
+        score,
+        flags,
+        passkeys_registered=passkeys_on,
+        mfa_enabled=mfa_enabled
+    )
+
     risk, reasons = compute_risk(payload.context.model_dump() if payload.context else {}, score, pwned, mfa_enabled, last_ip, last_device)
+
+    # Tweak leggero: passkeys riducono, SMS fallback aumenta
+    if passkeys_on:
+        risk = max(0.0, risk - 5.0)
+        reasons.append("Phishing-resistant authentication active (passkeys).")
+    if sms_on:
+        risk = min(100.0, risk + 10.0)
+        reasons.append("SMS fallback increases phishing exposure.")
 
     rec = []
     if pwned:
