@@ -1,0 +1,197 @@
+Task: Implementare il Constellation protocol per PERSEUS: heartbeat periodico verso LYRAS Core, conteggio utilizzo, stato licenza; endpoint /admin/status; pill di stato in UI. Funzionare anche “degradato” se non configurato (nessun crash).
+1) requirements.txt → aggiungi:
+---------------------------------------------------
+httpx>=0.27.0
+---------------------------------------------------
+
+2) models.py → aggiungi il modello di stato:
+---------------------------------------------------
+from sqlalchemy import Column, Integer, String, Boolean, DateTime
+from datetime import datetime
+
+class ModuleStatus(Base):
+    __tablename__ = "module_status"
+    id = Column(Integer, primary_key=True)
+    module = Column(String(50), default="perseus", unique=True)
+    version = Column(String(32), default="0.1.0")
+    last_heartbeat_at = Column(DateTime, default=datetime.utcnow)
+    heartbeat_ok = Column(Boolean, default=False)
+    license_status = Column(String(32), default="unknown")
+    error = Column(String(255), default="")
+---------------------------------------------------
+
+3) Crea file constellation.py con heartbeat + usage beacon:
+---------------------------------------------------
+import os, asyncio, datetime
+import httpx
+from sqlalchemy.orm import Session
+from db import SessionLocal
+from models import ModuleStatus, EventLog
+
+BASE = os.getenv("CONSTELLATION_BASE_URL", "").rstrip("/")
+API_KEY = os.getenv("CONSTELLATION_API_KEY", "")
+MODULE_ID = os.getenv("MODULE_ID", "perseus")
+LICENSE_KEY = os.getenv("LICENSE_KEY", "")
+INTERVAL = int(os.getenv("CONSTELLATION_INTERVAL", "60"))
+VERSION = os.getenv("PERSEUS_VERSION", "0.1.0")
+
+def _collect_usage(db: Session):
+    # conteggi leggeri ultimi 60 min
+    since = datetime.datetime.utcnow() - datetime.timedelta(minutes=60)
+    q = db.query(EventLog).filter(EventLog.created_at >= since)
+    by_type = {}
+    for e in q.all():
+        by_type[e.event_type] = by_type.get(e.event_type, 0) + 1
+    return {"window_minutes": 60, "events": by_type}
+
+async def _post_heartbeat(payload: dict):
+    if not BASE:
+        return {"license_status": "disabled", "note": "CONSTELLATION_BASE_URL not set"}
+    headers = {"Authorization": f"Bearer {API_KEY}"} if API_KEY else {}
+    url = f"{BASE}/api/constellation/heartbeat"
+    async with httpx.AsyncClient(timeout=8) as client:
+        r = await client.post(url, json=payload, headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+async def heartbeat_loop():
+    # no-op se non configurato
+    if not BASE:
+        return
+    backoff = 1
+    while True:
+        try:
+            with SessionLocal() as db:
+                usage = _collect_usage(db)
+            payload = {
+                "module_id": MODULE_ID,
+                "version": VERSION,
+                "license_key": LICENSE_KEY,
+                "usage": usage,
+            }
+            data = await _post_heartbeat(payload)
+            with SessionLocal() as db:
+                st = db.query(ModuleStatus).filter(ModuleStatus.module=="perseus").one_or_none()
+                if not st:
+                    st = ModuleStatus(module="perseus", version=VERSION)
+                st.last_heartbeat_at = datetime.datetime.utcnow()
+                st.heartbeat_ok = True
+                st.license_status = str(data.get("license_status","unknown"))
+                st.error = ""
+                db.add(st); db.commit()
+            backoff = 1
+            await asyncio.sleep(INTERVAL)
+        except Exception as e:
+            with SessionLocal() as db:
+                st = db.query(ModuleStatus).filter(ModuleStatus.module=="perseus").one_or_none()
+                if not st:
+                    st = ModuleStatus(module="perseus", version=VERSION)
+                st.last_heartbeat_at = datetime.datetime.utcnow()
+                st.heartbeat_ok = False
+                st.error = str(e)[:240]
+                db.add(st); db.commit()
+            backoff = min(backoff * 2, 300)
+            await asyncio.sleep(backoff)
+---------------------------------------------------
+
+4) main.py → avvio loop + endpoint stato:
+---------------------------------------------------
+import asyncio
+from sqlalchemy.orm import Session
+from models import ModuleStatus
+from constellation import heartbeat_loop
+from fastapi import Depends
+
+@app.on_event("startup")
+async def _constellation_start():
+    # avvia loop in background (no crash se BASE non impostata)
+    asyncio.create_task(heartbeat_loop())
+
+@app.get("/admin/status")
+def admin_status(db: Session = Depends(get_db)):
+    st = db.query(ModuleStatus).filter(ModuleStatus.module=="perseus").one_or_none()
+    if not st:
+        return {"module":"perseus","version":"0.1.0","heartbeat":"never","license_status":"unknown","ok":False}
+    # stima “fresh” se heartbeat negli ultimi 2*INTERVAL
+    import os, datetime
+    INTERVAL = int(os.getenv("CONSTELLATION_INTERVAL","60"))
+    fresh = (datetime.datetime.utcnow() - st.last_heartbeat_at).total_seconds() <= (2*INTERVAL)
+    return {
+        "module": st.module,
+        "version": st.version,
+        "last_heartbeat_at": st.last_heartbeat_at.isoformat()+"Z",
+        "ok": bool(st.heartbeat_ok and fresh),
+        "license_status": st.license_status,
+        "error": st.error,
+    }
+---------------------------------------------------
+
+5) UI (static/index.html) → badge di stato in header:
+   - Sotto il <h1> PERSEUS, aggiungi:
+---------------------------------------------------
+<div id="constellationStatus" style="margin-top:6px;font-size:12px;color:#94a3b8;">
+  <span class="dot" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#f59e0b;vertical-align:middle;margin-right:6px;"></span>
+  <span class="txt">Checking license…</span>
+</div>
+---------------------------------------------------
+   - Nel <script>, aggiungi:
+---------------------------------------------------
+async function refreshConstellation(){
+  try{
+    const r = await fetch('/admin/status',{cache:'no-store'});
+    if(!r.ok) throw new Error('status');
+    const s = await r.json();
+    const el = document.getElementById('constellationStatus');
+    if(!el) return;
+    const dot = el.querySelector('.dot');
+    const txt = el.querySelector('.txt');
+    const ok = !!s.ok;
+    dot.style.background = ok ? '#22c55e' : '#f59e0b';
+    txt.textContent = ok ? `Licensed • ${s.license_status}` : (s.license_status==='disabled' ? 'Constellation disabled' : `License check pending`);
+  }catch(e){
+    const el = document.getElementById('constellationStatus');
+    if(el){ el.querySelector('.dot').style.background = '#ef4444'; el.querySelector('.txt').textContent = 'License check failed'; }
+  }
+}
+document.addEventListener('DOMContentLoaded', ()=>{ refreshConstellation(); setInterval(refreshConstellation, 30000); });
+---------------------------------------------------
+
+6) Replit → Secrets (aggiungi ora, o lascia vuoti per modalità “disabled”):
+---------------------------------------------------
+CONSTELLATION_BASE_URL=https://lyras-core.your-domain.tld
+CONSTELLATION_API_KEY=********
+MODULE_ID=perseus
+LICENSE_KEY=TRIAL-XXXXX-XXXXX
+CONSTELLATION_INTERVAL=60
+PERSEUS_VERSION=0.1.0
+---------------------------------------------------
+
+7) Riavvia il Repl (Stop → Run). Test rapidi:
+---------------------------------------------------
+# stato locale
+GET /admin/status
+
+# se BASE_URL è configurato, dovresti vedere ok=true dopo il primo heartbeat;
+# se non lo è, la UI mostrerà "Constellation disabled" (degradato, ma senza errori).
+---------------------------------------------------
+
+
+Cosa ottieni subito
+
+
+Heartbeat automatico ogni 60s (con backoff su errori).
+
+
+Beacon di utilizzo (conteggi EventLog ultimi 60 min).
+
+
+Stato licenza salvato e visibile via /admin/status.
+
+
+Pill di stato in UI (verde/ambra/rosso) con testo Licensed / Pending / Disabled.
+
+
+Funziona anche senza LYRAS Core configurato: resta in “disabled” ma non rompe nulla.
+
+
+Quando vorrai collegarlo davvero al tuo LYRAS Core, ti basterà impostare i 3 secret: CONSTELLATION_BASE_URL, CONSTELLATION_API_KEY, LICENSE_KEY.
