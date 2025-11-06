@@ -34,7 +34,7 @@ The system features a Web UI served at `/ui` with a **LYRAS color scheme** (purp
 - **Core Modules**:
     - `main.py`: FastAPI application.
     - `db.py`: SQLAlchemy configuration.
-    - `models.py`: Database models for `User`, `MFASecret`, `EventLog`, `AuthConfig`, `AuthAttempt`, `IdentityProfile`, `WebAuthnCredential`, `ModuleStatus`.
+    - `models.py`: Database models for `User`, `MFASecret`, `EventLog`, `AuthConfig`, `AuthAttempt`, `IdentityProfile`, `WebAuthnCredential`, `WebAuthnChallenge`, `ModuleStatus`.
     - `schemas.py`: Pydantic schemas.
     - `hibp.py`: HIBP breach checker.
     - `patterns.py`: Advanced password pattern analysis.
@@ -43,7 +43,7 @@ The system features a Web UI served at `/ui` with a **LYRAS color scheme** (purp
     - `totp.py`: TOTP MFA.
     - `security.py`: Anti-stuffing intelligence.
     - `fingerprint.py`: Identity baseline and anomaly detection.
-    - `webauthn.py`: WebAuthn/Passkeys FIDO2 implementation.
+    - `passkeys.py`: WebAuthn/Passkeys helper functions (Base64URL encoding, RP info).
     - `constellation.py`: Heartbeat loop and LYRAS Core integration.
     - `static/index.html`: Web UI.
 - **Event Logging**: Comprehensive event logging and audit trail without logging sensitive data.
@@ -71,23 +71,33 @@ The system features a Web UI served at `/ui` with a **LYRAS color scheme** (purp
   - Use case: Security awareness and educational tool for demonstrating password attack vectors
 
 ### WebAuthn/Passkeys
-- `POST /webauthn/register/start` - Begin passkey registration ceremony
+**Library**: Duo `webauthn==2.0.0` (replaces custom fido2 implementation)
+
+- `POST /webauthn/register/options` - Begin passkey registration ceremony
+  - Accepts: username, display_name (optional)
+  - Returns: `publicKey` object with FIDO2 registration options (challenge, RP info, user info, exclusion credentials)
+  - Challenge stored in `WebAuthnChallenge` table with `kind="register"`
+  - Prevents duplicate credentials via `exclude_credentials` list
+- `POST /webauthn/register/verify` - Complete passkey registration
+  - Accepts: username, credential object (id, type, rawId, response with clientDataJSON, attestationObject)
+  - Validates challenge from `WebAuthnChallenge`, verifies attestation response
+  - Stores credential (ID Base64URL-encoded, public key, sign count, transports) in `WebAuthnCredential`
+  - Updates `AuthConfig.passkeys_registered = True`, logs `WEBAUTHN_REGISTER` event
+  - Returns: `{"registered": true}`
+- `POST /webauthn/authenticate/options` - Begin passkey authentication ceremony
   - Accepts: username
-  - Returns: FIDO2 registration options (challenge, RP info, user info, exclusion credentials)
-  - Prevents duplicate credentials via exclusion list
-- `POST /webauthn/register/finish` - Complete passkey registration
-  - Accepts: username, attestationObject, clientDataJSON
-  - Validates challenge, stores credential (ID, public key, sign count)
-  - Returns: registration success confirmation
-- `POST /webauthn/auth/start` - Begin passkey authentication ceremony
-  - Accepts: username
-  - Returns: FIDO2 authentication options (challenge, allow credentials list)
-  - Per-user challenge state prevents concurrent authentication collisions
-- `POST /webauthn/auth/finish` - Complete passkey authentication
-  - Accepts: username, credentialId, clientDataJSON, authenticatorData, signature
-  - Validates signature, checks sign count for cloning detection
-  - Updates stored sign count, returns authentication result
+  - Returns: `publicKey` object with FIDO2 authentication options (challenge, allow credentials list)
+  - Challenge stored in `WebAuthnChallenge` table with `kind="authenticate"`
+  - Includes all user's credentials in `allow_credentials` list
+- `POST /webauthn/authenticate/verify` - Complete passkey authentication
+  - Accepts: username, credential object (id, type, rawId, response with clientDataJSON, authenticatorData, signature, userHandle)
+  - Validates challenge from `WebAuthnChallenge`, verifies assertion response and signature
+  - Checks sign count for cloning detection, updates stored sign count
+  - Logs `WEBAUTHN_AUTH` event
+  - Returns: `{"valid": true}`
   - Use case: Phishing-resistant authentication without passwords
+
+**UI**: Dual buttons "Register Passkey" / "Sign in with Passkey" with JavaScript helpers `b64ToBuf`, `bufToB64`, `inflateRegOptions`, `inflateAuthOptions` for Base64URL encoding/decoding and proper credential serialization.
 
 ### Constellation Protocol & System Status
 - `GET /admin/status` - Module health and license status endpoint (publicly accessible)
@@ -106,7 +116,7 @@ The system features a Web UI served at `/ui` with a **LYRAS color scheme** (purp
 - **pyotp**: Python One-Time Password library for TOTP.
 - **qrcode**: Library for generating QR codes.
 - **cryptography**: Provides cryptographic recipes and primitives (used for Fernet encryption).
-- **fido2**: FIDO2/WebAuthn server library for passkey authentication.
+- **webauthn**: Duo WebAuthn library (v2.0.0) for FIDO2 passkey authentication.
 - **Uvicorn**: ASGI server to run FastAPI applications.
 - **PostgreSQL**: Relational database management system.
 - **Have I Been Pwned (HIBP) API**: Used for breach detection.
