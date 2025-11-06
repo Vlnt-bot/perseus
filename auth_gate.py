@@ -58,6 +58,9 @@ def _page(msg: str = "") -> str:
 <title>PERSEUS — Access</title>
 <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700;800&display=swap" rel="stylesheet">
 <style>
+html {{
+  overflow-y:scroll;
+}}
 body {{
   background:#0b1020;
   color:#e2e8f0;
@@ -66,10 +69,16 @@ body {{
   flex-direction:column;
   align-items:center;
   justify-content:center;
-  height:100vh;
+  min-height:100vh;
   margin:0;
-  overflow:hidden;
+  overflow-x:hidden;
+  overflow-y:auto;
+  scrollbar-width:none;
   animation:fadeIn 0.6s ease-in;
+}}
+body::-webkit-scrollbar {{
+  width:0px;
+  background:transparent;
 }}
 
 @keyframes fadeIn {{
