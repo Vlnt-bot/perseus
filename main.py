@@ -42,9 +42,18 @@ from webauthn.helpers.structs import (
     ResidentKeyRequirement,
 )
 from passkeys import rp_info, b64url_encode, b64url_decode
+from sec.headers import SecurityHeadersMiddleware
+from sec.csrf import router as csrf_router
+from sec.ratelimit import limit_webauthn, limit_assess
+from sec.webauthn_ttl import ensure_fresh
+from internal_router import router as internal_router
+from admin_audit import router as admin_audit_router
 import json
 
 app = FastAPI(title="PERSEUS", version="0.1.0")
+
+# Security middleware (must be before CORS)
+app.add_middleware(SecurityHeadersMiddleware)
 
 # CORS configuration (safe for production)
 app.add_middleware(
@@ -131,7 +140,7 @@ def admin_status(db: Session = Depends(get_db)):
     }
 
 @app.post("/password/assess", response_model=PasswordAssessOut)
-def password_assess(payload: PasswordAssessIn, db: Session = Depends(get_db)):
+def password_assess(payload: PasswordAssessIn, request: Request, db: Session = Depends(get_db), _rl: None = Depends(limit_assess)):
     zx = zxcvbn(payload.password)
     score = zx.get("score", 0)
     entropy = zx.get("entropy", 0.0) if "entropy" in zx else zx.get("guesses_log10", 0.0)*3.321928
@@ -578,7 +587,7 @@ def attacker_view(payload: AttackerViewIn):
     )
 
 @app.post("/webauthn/register/options", response_model=WebAuthnOptionsOut)
-def webauthn_register_options(payload: WebAuthnUserIn, request: Request, db: Session = Depends(get_db)):
+def webauthn_register_options(payload: WebAuthnUserIn, request: Request, db: Session = Depends(get_db), _rl: None = Depends(limit_webauthn)):
     rp_id, origin, rp_name = rp_info(request)
     u = payload.username.strip()
     if not u:
@@ -604,7 +613,7 @@ def webauthn_register_options(payload: WebAuthnUserIn, request: Request, db: Ses
     return WebAuthnOptionsOut(publicKey=json.loads(options_to_json(options)))
 
 @app.post("/webauthn/register/verify")
-def webauthn_register_verify(payload: WebAuthnVerifyIn, request: Request, db: Session = Depends(get_db)):
+def webauthn_register_verify(payload: WebAuthnVerifyIn, request: Request, db: Session = Depends(get_db), _rl: None = Depends(limit_webauthn)):
     rp_id, origin, rp_name = rp_info(request)
     u = payload.username.strip()
     user = db.query(User).filter(User.username==u).one_or_none()
@@ -613,6 +622,8 @@ def webauthn_register_verify(payload: WebAuthnVerifyIn, request: Request, db: Se
     ch = db.query(WebAuthnChallenge).filter(WebAuthnChallenge.username==u, WebAuthnChallenge.kind=="register").order_by(WebAuthnChallenge.id.desc()).first()
     if not ch:
         raise HTTPException(status_code=400, detail="Registration challenge not found")
+    if not ensure_fresh(ch.created_at):
+        raise HTTPException(status_code=400, detail="Challenge expired")
     cred = RegistrationCredential.parse_obj(payload.credential)
     v = verify_registration_response(
         credential=cred, expected_challenge=ch.challenge,
@@ -631,7 +642,7 @@ def webauthn_register_verify(payload: WebAuthnVerifyIn, request: Request, db: Se
     return {"registered": True}
 
 @app.post("/webauthn/authenticate/options", response_model=WebAuthnOptionsOut)
-def webauthn_authn_options(payload: WebAuthnUserIn, request: Request, db: Session = Depends(get_db)):
+def webauthn_authn_options(payload: WebAuthnUserIn, request: Request, db: Session = Depends(get_db), _rl: None = Depends(limit_webauthn)):
     rp_id, origin, rp_name = rp_info(request)
     u = (payload.username or "").strip()
     if not u:
@@ -649,7 +660,7 @@ def webauthn_authn_options(payload: WebAuthnUserIn, request: Request, db: Sessio
     return WebAuthnOptionsOut(publicKey=json.loads(options_to_json(options)))
 
 @app.post("/webauthn/authenticate/verify")
-def webauthn_authn_verify(payload: WebAuthnVerifyIn, request: Request, db: Session = Depends(get_db)):
+def webauthn_authn_verify(payload: WebAuthnVerifyIn, request: Request, db: Session = Depends(get_db), _rl: None = Depends(limit_webauthn)):
     rp_id, origin, rp_name = rp_info(request)
     u = payload.username.strip()
     user = db.query(User).filter(User.username==u).one_or_none()
@@ -658,6 +669,8 @@ def webauthn_authn_verify(payload: WebAuthnVerifyIn, request: Request, db: Sessi
     ch = db.query(WebAuthnChallenge).filter(WebAuthnChallenge.username==u, WebAuthnChallenge.kind=="authenticate").order_by(WebAuthnChallenge.id.desc()).first()
     if not ch:
         raise HTTPException(status_code=400, detail="Auth challenge not found")
+    if not ensure_fresh(ch.created_at):
+        raise HTTPException(status_code=400, detail="Challenge expired")
     cred = db.query(WebAuthnCredential).filter(WebAuthnCredential.user_id==user.id).first()
     if not cred:
         raise HTTPException(status_code=400, detail="No stored credential")
@@ -675,5 +688,9 @@ def webauthn_authn_verify(payload: WebAuthnVerifyIn, request: Request, db: Sessi
 @app.api_route("/login", methods=["GET","POST"])
 async def preview_login(request: Request):
     return await handle_login(request)
+
+app.include_router(csrf_router)
+app.include_router(internal_router)
+app.include_router(admin_audit_router)
 
 app.mount("/", StaticFiles(directory="static", html=True), name="ui")

@@ -45,10 +45,14 @@ def valid_session(req: Request) -> bool:
 def should_bypass(path: str) -> bool:
     return (path.startswith("/login") or 
             path.startswith("/health") or 
-            path.startswith("/admin/status") or 
+            path.startswith("/admin/") or 
             path.startswith("/webauthn/") or
+            path.startswith("/gate/") or
+            path.startswith("/internal/") or
             path == "/healthz" or
-            path == "/readyz")
+            path == "/readyz" or
+            path == "/docs" or
+            path == "/openapi.json")
 
 async def gate_middleware(request: Request, call_next):
     if not SECRET:
