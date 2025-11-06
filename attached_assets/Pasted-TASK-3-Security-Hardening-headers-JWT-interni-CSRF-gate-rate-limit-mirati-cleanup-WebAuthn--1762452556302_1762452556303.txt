@@ -1,0 +1,354 @@
+TASK #3 — Security Hardening (headers, JWT interni, CSRF gate, rate‑limit mirati, cleanup WebAuthn)
+Stato progetto: 15% Infra: 40% Security: 0%
+Obiettivo: alzare il livello di sicurezza applicativa: security headers (CSP/HSTS/XFO), JWT per chiamate API interne, CSRF sul login gate, rate‑limit dedicati su /webauthn/* e /password/assess, verifica TTL challenge >10min lato API (oltre al cleanup già schedulato).
+
+✅ Comandi per l’ingegnere (Replit — Shell)
+
+Esegui in questo ordine. I file creati sono idempotenti: se esistono, verranno sovrascritti solo dove indicato.
+
+0) Branch & dipendenze
+git checkout -b release/v1.1-security || git checkout release/v1.1-security
+
+pip install --upgrade pip
+pip install PyJWT
+
+1) Variabili d’ambiente (aggiorna .env.example)
+cat << 'ENV' >> .env.example
+
+# === Security Hardening ===
+FORCE_HTTPS=true
+HSTS_MAX_AGE=31536000           # 1 anno
+JWT_INTERNAL_SECRET=change-me   # per API interne (HS256)
+JWT_INTERNAL_AUD=perseus-internal
+JWT_INTERNAL_ISS=lyras-core
+
+# Rate limits dedicati
+RATE_LIMIT_WEBAUTHN_PER_MIN=30      # per IP
+RATE_LIMIT_ASSESS_PER_MIN=120       # per IP
+
+# CSP (aggiunte extra opzionali)
+CSP_CONNECT_SRC_EXTRA=              # es: "https://constellation.lyras.ai"
+CSP_IMG_SRC_EXTRA=                  # es: "https://cdn.lyras.ai"
+ENV
+
+2) Middleware: Security Headers (+ HTTPS redirect/HSTS)
+mkdir -p perseus/security
+cat > perseus/security/headers.py <<'PY'
+import os
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import RedirectResponse
+
+FORCE_HTTPS = os.getenv("FORCE_HTTPS", "false").lower() == "true"
+HSTS_MAX_AGE = int(os.getenv("HSTS_MAX_AGE", "31536000"))
+
+def build_csp():
+    connect_extra = os.getenv("CSP_CONNECT_SRC_EXTRA", "").strip()
+    img_extra = os.getenv("CSP_IMG_SRC_EXTRA", "").strip()
+
+    connect_src = ["'self'"]
+    if connect_extra:
+        connect_src += connect_extra.split()
+
+    img_src = ["'self'", "data:"]
+    if img_extra:
+        img_src += img_extra.split()
+
+    # Attenzione: 'unsafe-inline' su script/style solo se necessario alla UI attuale.
+    policy = {
+        "default-src": "'self'",
+        "script-src": "'self' 'unsafe-inline'",
+        "style-src": "'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src": "'self' https://fonts.gstatic.com data:",
+        "img-src": " ".join(img_src),
+        "connect-src": " ".join(connect_src),
+        "frame-ancestors": "'none'",
+        "base-uri": "'self'",
+        "form-action": "'self'",
+    }
+    return "; ".join([f"{k} {v}" for k, v in policy.items()])
+
+CSP = build_csp()
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        # HTTPS redirect
+        if FORCE_HTTPS:
+            # rispetta reverse proxy
+            proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+            if proto != "https":
+                url = request.url.replace(scheme="https")
+                return RedirectResponse(url)
+
+        response = await call_next(request)
+
+        # HSTS (solo in https)
+        if FORCE_HTTPS:
+            response.headers["Strict-Transport-Security"] = f"max-age={HSTS_MAX_AGE}; includeSubDomains; preload"
+
+        # Security headers
+        response.headers["Content-Security-Policy"] = CSP
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        return response
+PY
+
+
+Registra il middleware nel tuo main.py FastAPI:
+
+from perseus.security.headers import SecurityHeadersMiddleware
+app.add_middleware(SecurityHeadersMiddleware)
+
+3) JWT per API interne (/internal/*)
+mkdir -p perseus/security
+cat > perseus/security/internal_jwt.py <<'PY'
+import os, time
+import jwt
+from fastapi import HTTPException, status, Depends, Header
+
+SECRET = os.getenv("JWT_INTERNAL_SECRET")
+AUD = os.getenv("JWT_INTERNAL_AUD", "perseus-internal")
+ISS = os.getenv("JWT_INTERNAL_ISS", "lyras-core")
+
+def verify_internal_jwt(authorization: str = Header(default="")):
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing bearer token")
+    token = authorization.split(" ", 1)[1]
+    try:
+        payload = jwt.decode(token, SECRET, algorithms=["HS256"], audience=AUD, issuer=ISS)
+        # opzionale: verifica skew minimo
+        now = int(time.time())
+        if payload.get("exp") and now > payload["exp"]:
+            raise HTTPException(status_code=401, detail="Token expired")
+    except jwt.PyJWTError as e:
+        raise HTTPException(status_code=401, detail=f"Invalid token: {e}")
+    return payload
+PY
+
+
+Router interno (protetto da JWT):
+
+cat > perseus/internal_router.py <<'PY'
+from fastapi import APIRouter, Depends
+from perseus.security.internal_jwt import verify_internal_jwt
+
+router = APIRouter(prefix="/internal", tags=["internal"])
+
+@router.get("/ping")
+def internal_ping(_: dict = Depends(verify_internal_jwt)):
+    return {"ok": True}
+PY
+
+
+Registra il router interno nel main.py:
+
+from perseus.internal_router import router as internal_router
+app.include_router(internal_router)
+
+4) CSRF base sul login gate (double‑submit cookie)
+cat > perseus/security/csrf.py <<'PY'
+import secrets
+from fastapi import APIRouter, Request, HTTPException, status
+from fastapi.responses import JSONResponse
+
+router = APIRouter(tags=["csrf"])
+
+# Eroga token CSRF: cookie non-HttpOnly + echo nel body
+@router.get("/gate/csrf")
+def get_csrf():
+    token = secrets.token_urlsafe(32)
+    resp = JSONResponse({"csrf": token})
+    # Non HttpOnly per consentire al client JS di leggerlo ed inviarlo in header
+    resp.set_cookie("csrf_token", token, secure=True, samesite="Strict", httponly=False, path="/")
+    return resp
+
+def require_csrf(request: Request):
+    # Applica su metodi "non idempotenti" del login gate
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        cookie = request.cookies.get("csrf_token")
+        header = request.headers.get("X-CSRF-Token")
+        if not cookie or not header or cookie != header:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="CSRF check failed")
+PY
+
+
+Integra sul tuo endpoint di login gate (esempio):
+
+# in auth_gate.py (o modulo equivalente)
+from fastapi import APIRouter, Request
+from perseus.security.csrf import require_csrf
+gate = APIRouter()
+
+@gate.post("/gate/login")
+def gate_login(request: Request):
+    require_csrf(request)
+    # ... logica esistente di login gate ...
+    return {"ok": True}
+
+# esponi l'endpoint token
+from perseus.security.csrf import router as csrf_router
+app.include_router(csrf_router)
+app.include_router(gate)
+
+5) Rate‑limit dedicati (/webauthn/*, /password/assess)
+cat > perseus/security/ratelimit.py <<'PY'
+import os, time
+from collections import defaultdict, deque
+from fastapi import Request, HTTPException, status
+
+RL_WEBAUTHN = int(os.getenv("RATE_LIMIT_WEBAUTHN_PER_MIN", "30"))
+RL_ASSESS   = int(os.getenv("RATE_LIMIT_ASSESS_PER_MIN", "120"))
+WINDOW = 60  # secondi
+
+_buckets = defaultdict(deque)
+
+def _key(request: Request, scope: str):
+    xfwd = request.headers.get("x-forwarded-for")
+    ip = (xfwd.split(",")[0].strip() if xfwd else request.client.host) or "unknown"
+    return f"{scope}:{ip}"
+
+def check_rate(request: Request, scope: str, limit: int):
+    now = time.time()
+    q = _buckets[_key(request, scope)]
+    while q and now - q[0] > WINDOW:
+        q.popleft()
+    if len(q) >= limit:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=f"Rate limit exceeded for {scope}")
+    q.append(now)
+
+def limit_webauthn(request: Request):
+    check_rate(request, "webauthn", RL_WEBAUTHN)
+
+def limit_assess(request: Request):
+    check_rate(request, "assess", RL_ASSESS)
+PY
+
+
+Aggancia ai routes target:
+
+# WebAuthn endpoints
+from fastapi import Depends, Request
+from perseus.security.ratelimit import limit_webauthn, limit_assess
+
+@app.post("/webauthn/register/options")
+def wa_reg_options(request: Request, _: None = Depends(limit_webauthn)):
+    # ...
+
+@app.post("/webauthn/authenticate/options")
+def wa_auth_options(request: Request, _: None = Depends(limit_webauthn)):
+    # ...
+
+@app.post("/password/assess")
+def password_assess(request: Request, _: None = Depends(limit_assess)):
+    # ...
+
+6) TTL challenge WebAuthn lato API (enforcement 10′)
+
+Oltre al job di retention già configurato, neghiamo la verifica se la challenge è scaduta.
+
+cat > perseus/security/webauthn_ttl.py <<'PY'
+from datetime import datetime, timedelta, timezone
+
+TTL = timedelta(minutes=10)
+
+def ensure_fresh(created_at: datetime):
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) - created_at > TTL:
+        return False
+    return True
+PY
+
+
+Usa nella verifica (pseudo‑esempio):
+
+# dentro /webauthn/register/verify o /authenticate/verify
+from perseus.security.webauthn_ttl import ensure_fresh
+# ... recupera record challenge dal DB ...
+if not ensure_fresh(challenge.created_at):
+    raise HTTPException(status_code=400, detail="Challenge expired")
+
+7) Endpoint /admin/audit (tracciamento azioni chiave)
+cat > perseus/admin_audit.py <<'PY'
+from fastapi import APIRouter, Query
+from sqlalchemy import text
+from perseus.db.session import engine
+
+router = APIRouter(prefix="/admin", tags=["admin"])
+
+@router.get("/audit")
+def audit(last:int = Query(200, ge=1, le=1000), username:str|None=None, event_type:str|None=None):
+    sql = "SELECT timestamp, username, event_type, success, details FROM event_log"
+    where = []
+    params = {}
+    if username:
+        where.append("username = :u")
+        params["u"] = username
+    if event_type:
+        where.append("event_type = :e")
+        params["e"] = event_type
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY timestamp DESC LIMIT :lim"
+    params["lim"] = last
+    with engine.connect() as conn:
+        rows = conn.execute(text(sql), params).mappings().all()
+    return {"items": list(rows)}
+PY
+
+
+Registra il router:
+
+from perseus.admin_audit import router as admin_audit_router
+app.include_router(admin_audit_router)
+
+8) Commit
+git add .
+git commit -m "security: headers(CSP/HSTS/XFO), internal JWT, CSRF gate, rate-limit webauthn/assess, TTL challenge, /admin/audit"
+
+
+🔎 Criteri di accettazione
+
+
+Headers: una richiesta a /healthz mostra Content-Security-Policy, Strict-Transport-Security, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy.
+
+
+HTTPS: con FORCE_HTTPS=true, chiamate HTTP vengono redirect a HTTPS (rispettando X-Forwarded-Proto).
+
+
+JWT interni: GET /internal/ping risponde 401 senza token; risponde {"ok": true} con bearer valido (HS256, aud=perseus-internal, iss=lyras-core).
+
+
+CSRF gate: POST /gate/login senza X-CSRF-Token uguale al cookie csrf_token → 403; dopo GET /gate/csrf e header corretto → 200.
+
+
+Rate‑limit: oltre soglia su /webauthn/* o /password/assess → 429 con dettaglio.
+
+
+TTL challenge: challenge >10 minuti → verifica rifiutata 400 (“Challenge expired”).
+
+
+/admin/audit: risponde con lista ordinata (ultimi eventi, filtrabile per username/event_type).
+
+
+
+🔁 Rollback rapido
+
+
+Disattiva headers/redirect: FORCE_HTTPS=false (no HSTS/redirect).
+
+
+Disabilita rate‑limit: imposta RATE_LIMIT_*=1000000 (o rimuovi Depends).
+
+
+Disabilita JWT interno: rimuovi l’include_router(internal_router) o cambia routing.
+
+
+CSRF: rimuovi require_csrf(request) dal gate.
+
+
+
+📈 Aggiornamento percentuali al completamento di TASK #3
+Stato progetto: 22% Infra: 45% Security: 70%
+Quando confermi completata la #3, procedo con TASK #4 — Dashboard & Analytics (grafici Recharts/Chart.js, filtri per username, entropia media, trend anomalie, MFA/passkeys attive, risk score medio, timeline EventLog).
