@@ -13,7 +13,8 @@ from schemas import (
     RiskScoreIn, RiskScoreOut,
     PasskeyConfigIn, PasskeyReadinessOut,
     RBADecisionIn, RBADecisionOut,
-    IdentityProfileOut, IdentityAnomalyIn, IdentityAnomalyOut
+    IdentityProfileOut, IdentityAnomalyIn, IdentityAnomalyOut,
+    AttackerViewIn, AttackerViewOut
 )
 from hibp import pwned_password_check
 from patterns import analyze_patterns
@@ -470,4 +471,63 @@ def identity_anomaly(payload: IdentityAnomalyIn, db: Session = Depends(get_db)):
             window_hours=prof.window_hours,
             extra=prof.extra
         )
+    )
+
+@app.post("/attacker/view", response_model=AttackerViewOut)
+def attacker_view(payload: AttackerViewIn):
+    # 1) zxcvbn base (no logging della password)
+    zx = zxcvbn(payload.password)
+    seq = zx.get("sequence") or []
+    crack_display = zx.get("crack_times_display") or {}
+    feedback = zx.get("feedback") or {}
+
+    # 2) pattern engine interno
+    flags = analyze_patterns(payload.password)
+
+    # 3) estrazioni didattiche (robuste con fallback)
+    dict_hits = []
+    kb_walks = []
+    seqs = []
+    reps = []
+    for m in seq:
+        pat = (m.get("pattern") or "").lower()
+        token = m.get("token") or m.get("matched_word")
+        if not token:
+            continue
+        if pat == "dictionary":
+            dict_hits.append(str(token))
+        elif pat == "spatial":
+            kb_walks.append(str(token))
+        elif pat == "sequence":
+            seqs.append(str(token))
+        elif pat == "repeat":
+            reps.append(str(token))
+
+    # 4) suggerimenti
+    sugg = []
+    if feedback.get("warning"):
+        sugg.append(str(feedback["warning"]))
+    for s in (feedback.get("suggestions") or []):
+        if s:
+            sugg.append(str(s))
+    if any(f.get("code") in ("REPEAT","SEQUENCE","KEYBOARD") for f in flags):
+        sugg.append("Avoid sequences, keyboard walks and repeated chunks.")
+    if not dict_hits and zx.get("score", 0) < 3:
+        sugg.append("Use a longer passphrase (12–16+) with unrelated words.")
+
+    # 5) crack time "scenari"
+    guess = {
+        "online_slow_100_per_hour": crack_display.get("online_throttling_100_per_hour", "n/a"),
+        "online_fast_10_per_second": crack_display.get("online_no_throttling_10_per_second", "n/a"),
+        "offline_fast_hashing": crack_display.get("offline_fast_hashing_1e10_per_second", "n/a"),
+    }
+
+    return AttackerViewOut(
+        guess_scenarios=guess,
+        patterns=[PatternFlag(**f) for f in flags],
+        dictionary_hits=dict_hits,
+        keyboard_walks=kb_walks,
+        sequences=seqs,
+        repeats=reps,
+        suggestions=sugg
     )

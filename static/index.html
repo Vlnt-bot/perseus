@@ -150,6 +150,10 @@ button:hover { filter:brightness(1.1); transform:translateY(-2px); }
 /* === Identity Anomaly Card === */
 .anom-title{font-family:'Orbitron',sans-serif;font-size:18px;letter-spacing:.5px;margin:0 0 12px}
 .anom-note{font-size:12px;color:#9ca3af;margin:4px 0 10px}
+
+/* === Attacker View Card === */
+.av-title{font-family:'Orbitron',sans-serif;font-size:18px;letter-spacing:.5px;margin:0 0 12px}
+.codeblk{background:#0b1224;border:1px solid rgba(255,255,255,.06);border-radius:10px;padding:10px;font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;font-size:12px;color:#cbd5e1;white-space:pre-wrap;word-break:break-word}
 </style>
 </head>
 
@@ -222,6 +226,15 @@ button:hover { filter:brightness(1.1); transform:translateY(-2px); }
     <ul class="recs" id="anomReasons"></ul>
 
     <button id="anomRecalc" style="margin-top:8px">Recompute</button>
+  </div>
+
+  <div class="container" id="attackerCard">
+    <div class="av-title">Attacker View</div>
+    <div class="small-muted">How an automated attacker would parse your password patterns and guess times.</div>
+
+    <button id="avRun" style="margin-top:8px">Simulate Attacker View</button>
+
+    <div style="margin-top:12px" class="codeblk" id="avOut">—</div>
   </div>
 
 <script>
@@ -450,6 +463,57 @@ async function recalculateAnomaly(username){
 document.getElementById('anomRecalc')?.addEventListener('click', async ()=>{
   const username = document.getElementById('user')?.value || "";
   await recalculateAnomaly(username);
+});
+
+async function runAttackerView(){
+  const pw = (document.getElementById('pw')?.value || '').trim();
+  const username = (document.getElementById('user')?.value || '').trim();
+  const out = document.getElementById('avOut');
+  if(!pw){ out.textContent = 'Enter a password first.'; return; }
+  out.textContent = 'Simulating...';
+
+  try{
+    const res = await fetch('/attacker/view', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ password: pw, username: username || 'anonymous' })
+    });
+    const data = await res.json();
+
+    const g = data.guess_scenarios || {};
+    const pats = (data.patterns||[]).map(p=>p.code).join(', ') || 'none';
+    const dicts = (data.dictionary_hits||[]).join(', ') || '—';
+    const walks = (data.keyboard_walks||[]).join(', ') || '—';
+    const seqs  = (data.sequences||[]).join(', ') || '—';
+    const reps  = (data.repeats||[]).join(', ') || '—';
+    const suggs = (data.suggestions||[]).map(s=>`• ${s}`).join('\n') || '—';
+
+    const txt =
+`Guess windows (zxcvbn):
+- Online (100/hour): ${g.online_slow_100_per_hour || 'n/a'}
+- Online (10/sec):   ${g.online_fast_10_per_second || 'n/a'}
+- Offline (fast HW): ${g.offline_fast_hashing || 'n/a'}
+
+Detected patterns:
+- Pattern flags: ${pats}
+- Dictionary hits: ${dicts}
+- Keyboard walks: ${walks}
+- Sequences: ${seqs}
+- Repeats: ${reps}
+
+Recommendations:
+${suggs}
+`;
+    out.textContent = txt;
+  }catch(e){
+    out.textContent = 'Error during simulation.';
+  }
+}
+
+document.getElementById('avRun')?.addEventListener('click', runAttackerView);
+
+document.getElementById('analyzeBtn')?.addEventListener('click', ()=>{
+  setTimeout(()=>runAttackerView(), 300);
 });
 </script>
 </body>
