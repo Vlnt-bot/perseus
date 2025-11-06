@@ -31,9 +31,10 @@ The system features a Web UI served at `/ui` with a **LYRAS color scheme** (purp
 
 ### System Design Choices
 - **Database**: PostgreSQL for production readiness, managing user accounts, MFA secrets, event logs, authentication configurations, attempts, and identity profiles.
+- **Migrations**: Alembic for schema version control, reversible migrations, and safe production deployments. Schema stamped at revision `20251106_01` (v1.1 base).
 - **Core Modules**:
-    - `main.py`: FastAPI application.
-    - `db.py`: SQLAlchemy configuration.
+    - `main.py`: FastAPI application (schema managed by Alembic, no `create_all()`).
+    - `db.py`: SQLAlchemy configuration with connection pooling.
     - `models.py`: Database models for `User`, `MFASecret`, `EventLog`, `AuthConfig`, `AuthAttempt`, `IdentityProfile`, `WebAuthnCredential`, `WebAuthnChallenge`, `ModuleStatus`.
     - `schemas.py`: Pydantic schemas.
     - `hibp.py`: HIBP breach checker.
@@ -107,7 +108,14 @@ The system features a Web UI served at `/ui` with a **LYRAS color scheme** (purp
   - Use case: Monitoring, observability, and UI status pill display
   - Background: Heartbeat loop runs every CONSTELLATION_INTERVAL (default 60s) sending usage data to LYRAS Core
 
+### Database Operations & Maintenance
+- **Migrations**: Alembic for schema version control (`migrations/` directory)
+- **Backup**: `scripts/pg_backup.sh` — Daily automated backups with pg_dump, S3 upload support, 30-day rotation
+- **Retention**: `scripts/db_retention.py` — Cleanup of event_log (>90 days) and webauthn_challenge (>10 min)
+- **Cron Jobs**: Render/Railway configured for automated backup (03:00 UTC) and retention (04:00 UTC)
+
 ## External Dependencies
+- **Alembic**: Database migration tool for version control and safe schema changes.
 - **FastAPI**: Web framework for building APIs.
 - **SQLAlchemy**: ORM for database interactions.
 - **Pydantic**: Data validation and settings management.

@@ -2,6 +2,8 @@ fastapi
 uvicorn[standard]
 gunicorn
 sqlalchemy>=2.0
+sqlalchemy-utils
+alembic
 pydantic>=2
 pydantic-settings
 httpx

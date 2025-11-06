@@ -1,0 +1,399 @@
+TASK #2 — PostgreSQL: provisioning, migrazioni Alembic, backup automatici, retention
+Stato progetto: 5% Infra & Deployment: 20% Database: 0%
+Obiettivo: collegare PERSEUS a PostgreSQL in produzione, creare lo schema v1.1, impostare backup giornalieri con retention e cleanup periodico per event_log (>90 gg) e webauthn_challenge (>10 min).
+
+✅ Comandi da eseguire su Replit (shell)
+
+Tutto in ordine. I file vengono creati solo se mancanti; dove necessario sovrascrivo esplicitamente.
+
+1) Branch e dipendenze
+git checkout -b release/v1.1-db || git checkout release/v1.1-db
+
+pip install --upgrade pip
+pip install alembic psycopg2-binary sqlalchemy sqlalchemy-utils python-dotenv
+
+2) Variabili d’ambiente (aggiorna il template)
+cat << 'ENV' >> .env.example
+
+# === PostgreSQL & Ops ===
+DATABASE_URL=postgresql+psycopg2://user:pass@host:5432/perseus
+SQLALCHEMY_POOL_SIZE=8
+SQLALCHEMY_MAX_OVERFLOW=16
+SQLALCHEMY_POOL_RECYCLE=1800
+SQLALCHEMY_POOL_PRE_PING=true
+
+# Retention & Backup
+EVENTLOG_RETENTION_DAYS=90
+PG_BACKUP_DIR=/app/backups
+PG_BACKUP_RETENTION_DAYS=30
+ENV_NAME=production
+
+# (Opzionale: upload su S3)
+AWS_S3_BUCKET=lyras-backups
+AWS_DEFAULT_REGION=eu-west-1
+# AWS_ACCESS_KEY_ID=...
+# AWS_SECRET_ACCESS_KEY=...
+ENV
+
+3) Inizializza Alembic (se non esiste)
+[ -d migrations ] || alembic init migrations
+
+Config Alembic:
+# usa DATABASE_URL dall'env, no autogenerate necessario per questa base
+cat << 'PY' > migrations/env.py
+from __future__ import annotations
+from logging.config import fileConfig
+from alembic import context
+from sqlalchemy import engine_from_config, pool
+import os
+
+config = context.config
+if os.getenv("DATABASE_URL"):
+    url = os.getenv("DATABASE_URL")
+    config.set_main_option("sqlalchemy.url", url)
+
+if config.config_file_name is not None:
+    fileConfig(config.config_file_name)
+
+target_metadata = None  # migrazioni scritte a mano
+
+def run_migrations_offline():
+    url = config.get_main_option("sqlalchemy.url")
+    context.configure(url=url, literal_binds=True, dialect_opts={"paramstyle": "named"})
+    with context.begin_transaction():
+        context.run_migrations()
+
+def run_migrations_online():
+    connectable = engine_from_config(
+        config.get_section(config.config_ini_section, {}),
+        prefix="sqlalchemy.",
+        poolclass=pool.NullPool,
+        future=True,
+    )
+    with connectable.connect() as connection:
+        context.configure(connection=connection)
+        with context.begin_transaction():
+            context.run_migrations()
+
+if context.is_offline_mode():
+    run_migrations_offline()
+else:
+    run_migrations_online()
+PY
+
+4) Migrazione schema v1.1 (tabelle & indici)
+mkdir -p migrations/versions
+cat << 'PY' > migrations/versions/20251106_01_initial.py
+"""v1.1 base schema"""
+from alembic import op
+import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql as psql
+
+# revision identifiers:
+revision = "20251106_01"
+down_revision = None
+branch_labels = None
+depends_on = None
+
+def upgrade():
+    op.create_table(
+        "users",
+        sa.Column("id", sa.BigInteger, primary_key=True),
+        sa.Column("username", sa.String(190), nullable=False, unique=True),
+        sa.Column("created_at", sa.TIMESTAMP(timezone=True), server_default=sa.text("now()"), nullable=False),
+    )
+
+    op.create_table(
+        "mfa_secrets",
+        sa.Column("id", sa.BigInteger, primary_key=True),
+        sa.Column("user_id", sa.BigInteger, sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("encrypted_secret", sa.Text, nullable=False),
+        sa.Column("created_at", sa.TIMESTAMP(timezone=True), server_default=sa.text("now()"), nullable=False),
+    )
+    op.create_index("ix_mfa_user", "mfa_secrets", ["user_id"], unique=False)
+
+    op.create_table(
+        "auth_config",
+        sa.Column("user_id", sa.BigInteger, sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+        sa.Column("passkeys_registered", sa.Boolean, server_default=sa.text("false"), nullable=False),
+        sa.Column("totp_enabled", sa.Boolean, server_default=sa.text("false"), nullable=False),
+        sa.Column("sms_enabled", sa.Boolean, server_default=sa.text("false"), nullable=False),
+        sa.Column("recovery_codes_enabled", sa.Boolean, server_default=sa.text("false"), nullable=False),
+        sa.Column("updated_at", sa.TIMESTAMP(timezone=True), server_default=sa.text("now()"), nullable=False),
+    )
+
+    op.create_table(
+        "webauthn_credential",
+        sa.Column("id", sa.BigInteger, primary_key=True),
+        sa.Column("user_id", sa.BigInteger, sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("credential_id", sa.String(255), nullable=False, unique=True),
+        sa.Column("public_key", sa.LargeBinary, nullable=False),
+        sa.Column("sign_count", sa.BigInteger, server_default=sa.text("0"), nullable=False),
+        sa.Column("transports", psql.JSONB, nullable=True),
+        sa.Column("created_at", sa.TIMESTAMP(timezone=True), server_default=sa.text("now()"), nullable=False),
+    )
+    op.create_index("ix_webauthn_credential_user", "webauthn_credential", ["user_id"], unique=False)
+
+    op.create_table(
+        "webauthn_challenge",
+        sa.Column("id", sa.BigInteger, primary_key=True),
+        sa.Column("username", sa.String(190), nullable=False),
+        sa.Column("kind", sa.String(16), nullable=False),  # register|authenticate
+        sa.Column("challenge", sa.LargeBinary, nullable=False),
+        sa.Column("created_at", sa.TIMESTAMP(timezone=True), server_default=sa.text("now()"), nullable=False),
+    )
+    op.create_index("ix_webchal_username_kind", "webauthn_challenge", ["username", "kind"], unique=False)
+    op.create_index("ix_webchal_created", "webauthn_challenge", ["created_at"], unique=False)
+
+    op.create_table(
+        "event_log",
+        sa.Column("id", sa.BigInteger, primary_key=True),
+        sa.Column("user_id", sa.BigInteger, sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
+        sa.Column("event_type", sa.String(64), nullable=False),
+        sa.Column("success", sa.Boolean, nullable=False, server_default=sa.text("true")),
+        sa.Column("timestamp", sa.TIMESTAMP(timezone=True), server_default=sa.text("now()"), nullable=False),
+        sa.Column("ip", psql.INET, nullable=True),
+        sa.Column("device_id", sa.String(128), nullable=True),
+        sa.Column("details", psql.JSONB, nullable=True),
+    )
+    op.create_index("ix_event_ts", "event_log", ["timestamp"], unique=False)
+    op.create_index("ix_event_user", "event_log", ["user_id"], unique=False)
+    op.create_index("ix_event_ip", "event_log", ["ip"], unique=False)
+
+    op.create_table(
+        "auth_attempt",
+        sa.Column("id", sa.BigInteger, primary_key=True),
+        sa.Column("ip", psql.INET, nullable=True),
+        sa.Column("username", sa.String(190), nullable=True),
+        sa.Column("timestamp", sa.TIMESTAMP(timezone=True), server_default=sa.text("now()"), nullable=False),
+    )
+    op.create_index("ix_attempt_ip_ts", "auth_attempt", ["ip", "timestamp"], unique=False)
+
+    op.create_table(
+        "identity_profile",
+        sa.Column("user_id", sa.BigInteger, sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+        sa.Column("events", sa.Integer, server_default=sa.text("0"), nullable=False),
+        sa.Column("entropy_avg", sa.Numeric(6,2), nullable=True),
+        sa.Column("entropy_std", sa.Numeric(6,2), nullable=True),
+        sa.Column("zxcvbn_avg", sa.Numeric(4,2), nullable=True),
+        sa.Column("top_device", sa.String(128), nullable=True),
+        sa.Column("hour_mean", sa.SmallInteger, nullable=True),
+        sa.Column("window_hours", sa.SmallInteger, server_default=sa.text("168"), nullable=False),
+        sa.Column("updated_at", sa.TIMESTAMP(timezone=True), server_default=sa.text("now()"), nullable=False),
+    )
+
+    op.create_table(
+        "module_status",
+        sa.Column("id", sa.SmallInteger, primary_key=True, server_default="1"),
+        sa.Column("last_heartbeat_at", sa.TIMESTAMP(timezone=True), nullable=True),
+        sa.Column("license_status", sa.String(32), nullable=True),
+        sa.Column("error", sa.Text, nullable=True),
+    )
+
+def downgrade():
+    op.drop_table("module_status")
+    op.drop_table("identity_profile")
+    op.drop_index("ix_attempt_ip_ts", table_name="auth_attempt")
+    op.drop_table("auth_attempt")
+    op.drop_index("ix_event_ip", table_name="event_log")
+    op.drop_index("ix_event_user", table_name="event_log")
+    op.drop_index("ix_event_ts", table_name="event_log")
+    op.drop_table("event_log")
+    op.drop_index("ix_webchal_created", table_name="webauthn_challenge")
+    op.drop_index("ix_webchal_username_kind", table_name="webauthn_challenge")
+    op.drop_table("webauthn_challenge")
+    op.drop_index("ix_webauthn_credential_user", table_name="webauthn_credential")
+    op.drop_table("webauthn_credential")
+    op.drop_table("auth_config")
+    op.drop_index("ix_mfa_user", table_name="mfa_secrets")
+    op.drop_table("mfa_secrets")
+    op.drop_table("users")
+PY
+
+Esegui la migrazione:
+alembic upgrade head
+
+5) Connection pooling (crea se mancante)
+mkdir -p perseus/db
+[ -f perseus/db/session.py ] || cat << 'PY' > perseus/db/session.py
+import os
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import QueuePool
+
+DB_URL = os.getenv("DATABASE_URL")
+pool_size = int(os.getenv("SQLALCHEMY_POOL_SIZE", "8"))
+max_overflow = int(os.getenv("SQLALCHEMY_MAX_OVERFLOW", "16"))
+pool_recycle = int(os.getenv("SQLALCHEMY_POOL_RECYCLE", "1800"))
+pool_pre_ping = os.getenv("SQLALCHEMY_POOL_PRE_PING", "true").lower() == "true"
+
+engine = create_engine(
+    DB_URL,
+    poolclass=QueuePool,
+    pool_size=pool_size,
+    max_overflow=max_overflow,
+    pool_recycle=pool_recycle,
+    pool_pre_ping=pool_pre_ping,
+    future=True,
+)
+SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False, future=True)
+PY
+
+6) Endpoint /readyz (DB readiness) — se non esiste
+cat << 'PY' > scripts/add_readyz.py
+from fastapi import APIRouter
+from sqlalchemy import text
+from perseus.db.session import engine
+
+router = APIRouter()
+
+@router.get("/readyz")
+def readyz():
+    with engine.connect() as conn:
+        conn.execute(text("SELECT 1"))
+    return {"status": "ready"}
+PY
+
+# Registra il router nell'app principale (adatta il path del tuo main):
+# In main.py:
+#   from scripts.add_readyz import router as readyz_router
+#   app.include_router(readyz_router)
+
+7) Cleanup job (retention EventLog + challenge stale)
+mkdir -p scripts
+cat << 'PY' > scripts/db_retention.py
+import os
+from sqlalchemy import create_engine, text
+
+engine = create_engine(os.getenv("DATABASE_URL"), future=True)
+
+ret_days = int(os.getenv("EVENTLOG_RETENTION_DAYS", "90"))
+with engine.begin() as conn:
+    conn.execute(text(f"DELETE FROM event_log WHERE timestamp < now() - INTERVAL '{ret_days} days'"))
+    conn.execute(text("DELETE FROM webauthn_challenge WHERE created_at < now() - INTERVAL '10 minutes'"))
+print("[RETENTION] ok")
+PY
+
+8) Backup script (pg_dump + rotation + opzionale upload S3)
+mkdir -p scripts
+cat << 'SH' > scripts/pg_backup.sh
+#!/usr/bin/env bash
+set -euo pipefail
+
+: "${DATABASE_URL:?DATABASE_URL mancante}"
+BACKUP_DIR="${PG_BACKUP_DIR:-/app/backups}"
+RETENTION_DAYS="${PG_BACKUP_RETENTION_DAYS:-30}"
+ENV_NAME="${ENV_NAME:-production}"
+
+mkdir -p "$BACKUP_DIR"
+
+# Converti SQLAlchemy DSN in DSN compatibile con pg_dump
+DSN="$(printf "%s" "$DATABASE_URL" | sed -E 's/^postgresql\+psycopg2:/postgresql:/')"
+STAMP="$(date -u +%Y%m%d_%H%M%SZ)"
+FILE="perseus_${ENV_NAME}_${STAMP}.sql.gz"
+PATHFILE="${BACKUP_DIR}/${FILE}"
+
+echo "[BACKUP] dump -> ${PATHFILE}"
+pg_dump --no-owner --no-privileges "$DSN" | gzip -9 > "$PATHFILE"
+echo "[BACKUP] ok: ${FILE}"
+
+# Upload S3 (se configurato)
+if [[ -n "${AWS_S3_BUCKET:-}" ]]; then
+  echo "[BACKUP] s3 upload -> s3://${AWS_S3_BUCKET}/perseus/${ENV_NAME}/${FILE}"
+  aws s3 cp "$PATHFILE" "s3://${AWS_S3_BUCKET}/perseus/${ENV_NAME}/${FILE}"
+fi
+
+# Rotation locale
+find "$BACKUP_DIR" -type f -name "perseus_${ENV_NAME}_*.sql.gz" -mtime "+${RETENTION_DAYS}" -print -delete || true
+echo "[BACKUP] rotation ok (>${RETENTION_DAYS} giorni)"
+SH
+chmod +x scripts/pg_backup.sh
+
+9) Aggiorna Dockerfile per pg_dump (se serve)
+grep -q "postgresql-client" Dockerfile || \
+printf '\n# pg_dump per backup\nRUN apt-get update && apt-get install -y --no-install-recommends postgresql-client && rm -rf /var/lib/apt/lists/*\n' >> Dockerfile
+
+10) Scheduler backup (scegli una opzione)
+Opzione A — Render (Cron Job nel blueprint):
+cat << 'YAML' >> render.yaml
+
+cronJobs:
+  - name: perseus-db-backup
+    schedule: "0 3 * * *"    # ogni notte alle 03:00 UTC
+    command: "bash scripts/pg_backup.sh"
+YAML
+
+Opzione B — GitHub Actions (cron notturno):
+mkdir -p .github/workflows
+cat << 'YML' > .github/workflows/db_backup.yml
+name: DB Backup
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Install client & awscli
+        run: |
+          sudo apt-get update && sudo apt-get install -y postgresql-client
+          pip install awscli
+      - name: Run backup
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          AWS_S3_BUCKET: ${{ secrets.AWS_S3_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
+          PG_BACKUP_DIR: ./backups
+          PG_BACKUP_RETENTION_DAYS: 30
+          ENV_NAME: production
+        run: bash scripts/pg_backup.sh
+YML
+
+11) Test veloci
+# DB up & schema ok?
+alembic current
+
+# readiness
+curl -sS http://localhost:8080/readyz
+
+# cleanup (dry run reale: esegue delete su condizioni)
+python scripts/db_retention.py
+
+# backup locale (con rotation)
+bash scripts/pg_backup.sh
+ls -lh ${PG_BACKUP_DIR:-/app/backups} | tail -n +1
+
+12) Commit & push
+git add .
+git commit -m "db: schema v1.1 (alembic), backup script, retention, readyz"
+git push origin release/v1.1-db || true
+
+
+🎯 Criteri di accettazione
+
+
+Migrazione Alembic applicata senza errori: alembic upgrade head.
+
+
+Endpoint GET /readyz risponde {"status":"ready"} (DB raggiungibile).
+
+
+Script scripts/pg_backup.sh produce un file .sql.gz e applica la rotation.
+
+
+Retention job elimina correttamente eventi > EVENTLOG_RETENTION_DAYS e challenge > 10′.
+
+
+(Se scelto) Scheduler configurato (Render cron o GitHub Actions) e visibile nella piattaforma.
+
+
+
+🔄 Aggiornamento percentuali al completamento di TASK #2
+Stato progetto: 12% Infra & Deployment: 45% Database: 70%
+Al termine di questa task si passa alla TASK #3 — Security Hardening (headers CSP/HSTS/XFO, JWT interno, CSRF gate, rate‑limit mirati, cleanup challenge) con nuove percentuali aggiornate a consegna.

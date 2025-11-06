@@ -47,7 +47,8 @@ def should_bypass(path: str) -> bool:
             path.startswith("/health") or 
             path.startswith("/admin/status") or 
             path.startswith("/webauthn/") or
-            path == "/healthz")
+            path == "/healthz" or
+            path == "/readyz")
 
 async def gate_middleware(request: Request, call_next):
     if not SECRET:

@@ -30,3 +30,31 @@ services:
         value: "60"
       - key: GUNICORN_WORKERS
         value: "2"
+
+  - type: cron
+    name: perseus-db-backup
+    runtime: docker
+    schedule: "0 3 * * *"
+    dockerfilePath: ./Dockerfile
+    dockerCommand: bash scripts/pg_backup.sh
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: PG_BACKUP_DIR
+        value: "/app/backups"
+      - key: PG_BACKUP_RETENTION_DAYS
+        value: "30"
+      - key: ENV_NAME
+        value: "production"
+
+  - type: cron
+    name: perseus-db-retention
+    runtime: docker
+    schedule: "0 4 * * *"
+    dockerfilePath: ./Dockerfile
+    dockerCommand: python scripts/db_retention.py
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: EVENTLOG_RETENTION_DAYS
+        value: "90"

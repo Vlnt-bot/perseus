@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
+from sqlalchemy import text
 from db import Base, engine, get_db
 from models import User, MFASecret, EventLog, AuthConfig, AuthAttempt, WebAuthnCredential, WebAuthnChallenge, ModuleStatus
 from schemas import (
@@ -53,9 +54,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-Base.metadata.create_all(bind=engine)
 
 @app.on_event("startup")
 async def _constellation_start():
@@ -107,6 +105,14 @@ def meta():
 @app.get("/healthz")
 def health():
     return {"status": "ok"}
+
+@app.get("/readyz")
+def readyz(db: Session = Depends(get_db)):
+    try:
+        db.execute(text("SELECT 1"))
+        return {"status": "ready", "database": "ok"}
+    except Exception as e:
+        return {"status": "not_ready", "database": "error", "error": str(e)}
 
 @app.get("/admin/status")
 def admin_status(db: Session = Depends(get_db)):
