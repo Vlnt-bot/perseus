@@ -58,25 +58,122 @@ def _page(msg: str = "") -> str:
 <title>PERSEUS — Access</title>
 <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700;800&display=swap" rel="stylesheet">
 <style>
-body{{background:#0b1020;color:#e2e8f0;font-family:Segoe UI,system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}}
-.card{{background:#0f172a;padding:28px 32px;border-radius:14px;border:1px solid rgba(255,255,255,.05);box-shadow:0 6px 28px rgba(0,0,0,.35);width:clamp(300px,92vw,360px)}}
-h1{{font-family:'Orbitron',sans-serif;font-size:24px;margin:0 0 12px;background:linear-gradient(90deg,#7c3aed,#06b6d4);-webkit-background-clip:text;color:transparent;text-align:center}}
-label{{font-size:12px;color:#9ca3af}}
-input{{width:100%;padding:10px 14px;border-radius:10px;border:1px solid #1f2a44;background:#111827;color:#e2e8f0;margin-top:6px}}
-button{{width:100%;margin-top:12px;padding:10px;border:none;border-radius:10px;background:linear-gradient(90deg,#7c3aed,#06b6d4);color:#fff;font-weight:600;cursor:pointer}}
-.msg{{min-height:18px;font-size:13px;color:#fda4af;text-align:center;margin-top:8px}}
-footer{{margin-top:12px;text-align:center;font-size:11px;color:#94a3b8;opacity:.8}}
+body {{
+  background:#0b1020;
+  color:#e2e8f0;
+  font-family:'Segoe UI',system-ui,sans-serif;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  height:100vh;
+  margin:0;
+  overflow:hidden;
+  animation:fadeIn 0.6s ease-in;
+}}
+
+@keyframes fadeIn {{
+  from {{ opacity:0; }}
+  to {{ opacity:1; }}
+}}
+
+h1 {{
+  font-family:'Orbitron',sans-serif;
+  font-size:64px;
+  letter-spacing:2px;
+  background:linear-gradient(90deg,#7c3aed,#06b6d4);
+  -webkit-background-clip:text;
+  color:transparent;
+  animation:glowPulse 4s ease-in-out infinite;
+  margin:0 0 30px 0;
+  text-align:center;
+}}
+@keyframes glowPulse {{
+  0%,100% {{ text-shadow:0 0 8px rgba(124,58,237,0.4),0 0 24px rgba(6,182,212,0.2); }}
+  50% {{ text-shadow:0 0 14px rgba(124,58,237,0.8),0 0 38px rgba(6,182,212,0.5); }}
+}}
+
+form {{
+  position:relative;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+}}
+
+label {{
+  font-size:13px;
+  color:#9ca3af;
+  margin-bottom:6px;
+  text-align:left;
+  width:240px;
+}}
+
+input[type=password] {{
+  padding:10px 14px;
+  border-radius:10px;
+  border:1px solid #1f2a44;
+  background:#111827;
+  color:#e2e8f0;
+  width:240px;
+  font-size:16px;
+  transition:border-color .3s ease, box-shadow .3s ease;
+}}
+input[type=password]:focus {{
+  border-color:#06b6d4;
+  box-shadow:0 0 10px rgba(6,182,212,0.4);
+  outline:none;
+}}
+
+button {{
+  margin-top:18px;
+  width:240px;
+  background:linear-gradient(90deg,#7c3aed,#06b6d4);
+  border:none;
+  color:white;
+  padding:10px;
+  border-radius:10px;
+  font-weight:600;
+  cursor:pointer;
+  transition:filter .3s ease,transform .3s ease;
+}}
+button:hover {{
+  filter:brightness(1.1);
+  transform:translateY(-1px);
+}}
+
+.msg {{
+  color:#ef4444;
+  font-size:13px;
+  margin-top:10px;
+  min-height:18px;
+  text-align:center;
+}}
+
+footer {{
+  margin-top:30px;
+  font-size:12px;
+  color:#64748b;
+  opacity:.8;
+  text-align:center;
+}}
+
+@media (max-width: 768px) {{
+  h1 {{ font-size:48px; }}
+  label, input[type=password], button {{ width:280px; }}
+}}
 </style></head><body>
-<div class="card">
-  <h1>PERSEUS</h1>
-  <form method="POST" action="/login">
-    <label>Access code</label>
-    <input name="code" type="password" placeholder="Enter code" required>
-    <button type="submit">Enter</button>
-    <div class="msg">{msg}</div>
-  </form>
-  <footer>Protected Preview • PERSEUS</footer>
-</div>
+
+<h1>PERSEUS</h1>
+
+<form method="POST" action="/login">
+  <label>Access code</label>
+  <input name="code" type="password" placeholder="Enter code" required>
+  <button type="submit">Enter</button>
+  <div class="msg">{msg}</div>
+</form>
+
+<footer>Protected Preview • PERSEUS</footer>
+
 </body></html>"""
 
 async def handle_login(request: Request):
