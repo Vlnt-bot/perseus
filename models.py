@@ -90,3 +90,13 @@ class WebAuthnCredential(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     user = relationship("User")
+
+class ModuleStatus(Base):
+    __tablename__ = "module_status"
+    id = Column(Integer, primary_key=True)
+    module = Column(String(50), default="perseus", unique=True)
+    version = Column(String(32), default="0.1.0")
+    last_heartbeat_at = Column(DateTime, default=datetime.utcnow)
+    heartbeat_ok = Column(Boolean, default=False)
+    license_status = Column(String(32), default="unknown")
+    error = Column(String(255), default="")
