@@ -26,13 +26,14 @@ The system features a Web UI served at `/ui` with a **LYRAS color scheme** (purp
 - **Passkey Readiness & Fallback Risk Analysis**: Tracks authentication methods (passkeys, TOTP, SMS, recovery codes) to calculate `fallback_risk` and `phishing_resistance_score`, providing recommendations.
 - **Anti-Stuffing Intelligence with RBA Decision Engine**: Uses a 60-second sliding window to detect credential stuffing via distinct username attempts, implementing a tiered response system (allow, MFA, throttle, block) and configurable thresholds. Supports `X-Forwarded-For` / `X-Real-IP`.
 - **Identity Fingerprint & Anomaly Baselines**: Calculates aggregated user behavioral baselines (entropy, device, circadian patterns) and detects anomalies with explainable scoring (e.g., entropy drops, new devices, atypical login hours). No sensitive data is stored.
+- **WebAuthn/Passkeys (FIDO2)**: Full phishing-resistant authentication using FIDO2 protocol with credential registration/authentication flows, public key cryptography (private keys on device), sign count validation for cloned credential detection, per-user challenge state management, Base64URL encoding compliance, and exclusion/allow credential lists for UX optimization.
 
 ### System Design Choices
 - **Database**: PostgreSQL for production readiness, managing user accounts, MFA secrets, event logs, authentication configurations, attempts, and identity profiles.
 - **Core Modules**:
     - `main.py`: FastAPI application.
     - `db.py`: SQLAlchemy configuration.
-    - `models.py`: Database models for `User`, `MFASecret`, `EventLog`, `AuthConfig`, `AuthAttempt`, `IdentityProfile`.
+    - `models.py`: Database models for `User`, `MFASecret`, `EventLog`, `AuthConfig`, `AuthAttempt`, `IdentityProfile`, `WebAuthnCredential`.
     - `schemas.py`: Pydantic schemas.
     - `hibp.py`: HIBP breach checker.
     - `patterns.py`: Advanced password pattern analysis.
@@ -41,6 +42,7 @@ The system features a Web UI served at `/ui` with a **LYRAS color scheme** (purp
     - `totp.py`: TOTP MFA.
     - `security.py`: Anti-stuffing intelligence.
     - `fingerprint.py`: Identity baseline and anomaly detection.
+    - `webauthn.py`: WebAuthn/Passkeys FIDO2 implementation.
     - `static/index.html`: Web UI.
 - **Event Logging**: Comprehensive event logging and audit trail without logging sensitive data.
 
@@ -56,7 +58,7 @@ The system features a Web UI served at `/ui` with a **LYRAS color scheme** (purp
   - Anomaly factors: entropy z-score drops, new device vs dominant baseline, atypical login hours, weak passwords, breaches
   - Use case: SOC analysts can see "Entropy drop vs baseline (z=1.72)" + "New device vs dominant baseline"
 
-### Attacker View (NEW)
+### Attacker View
 - `POST /attacker/view` - Educational endpoint showing how automated attackers would analyze a password
   - Accepts: password (required), username (optional)
   - Returns: guess_scenarios (online slow/fast, offline), patterns, dictionary_hits, keyboard_walks, sequences, repeats, suggestions
@@ -65,6 +67,25 @@ The system features a Web UI served at `/ui` with a **LYRAS color scheme** (purp
   - Pattern detection: Dictionary words, keyboard walks, sequences, repeats from zxcvbn analysis
   - Actionable suggestions: Based on detected weaknesses and zxcvbn feedback
   - Use case: Security awareness and educational tool for demonstrating password attack vectors
+
+### WebAuthn/Passkeys
+- `POST /webauthn/register/start` - Begin passkey registration ceremony
+  - Accepts: username
+  - Returns: FIDO2 registration options (challenge, RP info, user info, exclusion credentials)
+  - Prevents duplicate credentials via exclusion list
+- `POST /webauthn/register/finish` - Complete passkey registration
+  - Accepts: username, attestationObject, clientDataJSON
+  - Validates challenge, stores credential (ID, public key, sign count)
+  - Returns: registration success confirmation
+- `POST /webauthn/auth/start` - Begin passkey authentication ceremony
+  - Accepts: username
+  - Returns: FIDO2 authentication options (challenge, allow credentials list)
+  - Per-user challenge state prevents concurrent authentication collisions
+- `POST /webauthn/auth/finish` - Complete passkey authentication
+  - Accepts: username, credentialId, clientDataJSON, authenticatorData, signature
+  - Validates signature, checks sign count for cloning detection
+  - Updates stored sign count, returns authentication result
+  - Use case: Phishing-resistant authentication without passwords
 
 ## External Dependencies
 - **FastAPI**: Web framework for building APIs.
@@ -75,6 +96,7 @@ The system features a Web UI served at `/ui` with a **LYRAS color scheme** (purp
 - **pyotp**: Python One-Time Password library for TOTP.
 - **qrcode**: Library for generating QR codes.
 - **cryptography**: Provides cryptographic recipes and primitives (used for Fernet encryption).
+- **fido2**: FIDO2/WebAuthn server library for passkey authentication.
 - **Uvicorn**: ASGI server to run FastAPI applications.
 - **PostgreSQL**: Relational database management system.
 - **Have I Been Pwned (HIBP) API**: Used for breach detection.
