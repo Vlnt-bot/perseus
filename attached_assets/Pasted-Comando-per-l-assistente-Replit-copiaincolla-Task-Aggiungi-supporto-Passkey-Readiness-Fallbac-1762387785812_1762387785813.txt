@@ -1,0 +1,243 @@
+Comando per l’assistente Replit (copiaincolla)
+
+Task: Aggiungi supporto “Passkey Readiness & Fallback Risk” con nuova tabella di configurazione, schemi Pydantic ed endpoint:
+
+GET /passkeys/readiness?username=...
+
+POST /passkeys/config
+
+Calcola fallback_risk (0–100) e phishing_resistance_score (0–100) in base a: passkeys, TOTP, SMS, recovery codes.
+
+1) Modifica models.py
+
+Import necessari già presenti. Aggiungi nuovo modello in fondo al file:
+
+from sqlalchemy import Column, Integer, Boolean, DateTime, ForeignKey
+from sqlalchemy.orm import relationship
+from datetime import datetime
+
+class AuthConfig(Base):
+    __tablename__ = "auth_config"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    passkeys_registered = Column(Boolean, default=False)
+    totp_enabled = Column(Boolean, default=False)
+    sms_enabled = Column(Boolean, default=False)
+    recovery_codes_enabled = Column(Boolean, default=True)
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
+    user = relationship("User")
+
+
+Nota: è una tabella nuova → Base.metadata.create_all(...) la creerà automaticamente al prossimo avvio.
+
+2) Modifica schemas.py
+
+In fondo al file, aggiungi i nuovi schemi:
+
+from typing import Optional, List
+
+class PasskeyConfigIn(BaseModel):
+    username: Optional[str] = None
+    passkeys_registered: bool = False
+    totp_enabled: bool = False
+    sms_enabled: bool = False
+    recovery_codes_enabled: bool = True
+
+class PasskeyReadinessOut(BaseModel):
+    username: str
+    passkeys_registered: bool
+    fallback_methods: List[str]
+    fallback_risk: int
+    phishing_resistance_score: int
+    recommendations: List[str]
+
+3) Modifica main.py
+
+Aggiorna gli import:
+
+from fastapi import FastAPI, Depends, HTTPException, Query
+from models import User, MFASecret, EventLog, AuthConfig
+from schemas import (
+    PasswordAssessIn, PasswordAssessOut, PatternFlag,
+    MFASetupIn, MFASetupOut, MFAVerifyIn, MFAVerifyOut,
+    RiskScoreIn, RiskScoreOut,
+    PasskeyConfigIn, PasskeyReadinessOut
+)
+
+
+Aggiungi funzioni helper (sopra gli endpoint):
+
+def compute_fallback_risk(passkeys: bool, totp: bool, sms: bool, rc: bool) -> int:
+    """
+    0 (low) → 100 (high). Penalizza fallback phishable.
+    """
+    risk = 0
+    risk += 60 if not passkeys else 10
+    if sms:
+        risk += 20
+    if totp:
+        risk += 10
+    if rc:
+        risk += 10
+    return max(0, min(100, risk))
+
+def phishing_resistance(passkeys: bool, sms: bool, totp: bool) -> int:
+    """
+    0 (poor) → 100 (excellent). Premia metodi non-phishable.
+    """
+    score = 100
+    if not passkeys:
+        score -= 40
+    if sms:
+        score -= 40
+    if totp:
+        score -= 10
+    return max(0, min(100, score))
+
+
+Aggiungi endpoint:
+
+@app.get("/passkeys/readiness", response_model=PasskeyReadinessOut)
+def passkeys_readiness(username: str = Query(default="anonymous"), db: Session = Depends(get_db)):
+    user = None
+    if username and username != "anonymous":
+        user = db.query(User).filter(User.username == username).one_or_none()
+
+    cfg = None
+    if user:
+        cfg = db.query(AuthConfig).filter(AuthConfig.user_id == user.id).one_or_none()
+
+    # default dinamici (non persistiti se mancano record)
+    if not cfg:
+        cfg = AuthConfig(
+            user_id=user.id if user else None,
+            passkeys_registered=False,
+            totp_enabled=bool(user and user.mfa_enabled),
+            sms_enabled=False,
+            recovery_codes_enabled=True
+        )
+
+    fallback_methods = []
+    if cfg.sms_enabled: fallback_methods.append("sms")
+    if cfg.totp_enabled: fallback_methods.append("totp")
+    if cfg.recovery_codes_enabled: fallback_methods.append("recovery_codes")
+
+    risk = compute_fallback_risk(cfg.passkeys_registered, cfg.totp_enabled, cfg.sms_enabled, cfg.recovery_codes_enabled)
+    phish = phishing_resistance(cfg.passkeys_registered, cfg.sms_enabled, cfg.totp_enabled)
+
+    rec = []
+    if not cfg.passkeys_registered:
+        rec.append("Enable passkeys (FIDO2/WebAuthn) for phishing-resistant authentication.")
+    if cfg.sms_enabled:
+        rec.append("Disable SMS fallback; prefer passkeys or authenticator apps.")
+    if cfg.totp_enabled and cfg.passkeys_registered:
+        rec.append("Prefer passkeys over TOTP for high-risk flows.")
+    if cfg.recovery_codes_enabled:
+        rec.append("Store recovery codes offline and rotate after use.")
+
+    return PasskeyReadinessOut(
+        username=username,
+        passkeys_registered=bool(cfg.passkeys_registered),
+        fallback_methods=fallback_methods,
+        fallback_risk=risk,
+        phishing_resistance_score=phish,
+        recommendations=rec
+    )
+
+@app.post("/passkeys/config", response_model=PasskeyReadinessOut)
+def set_passkeys_config(payload: PasskeyConfigIn, db: Session = Depends(get_db)):
+    username = payload.username or "anonymous"
+    user = None
+    if username != "anonymous":
+        user = db.query(User).filter(User.username == username).one_or_none()
+        if not user:
+            user = User(username=username)
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+
+    cfg = db.query(AuthConfig).filter(AuthConfig.user_id == (user.id if user else None)).one_or_none() if user else None
+
+    if cfg:
+        cfg.passkeys_registered = payload.passkeys_registered
+        cfg.totp_enabled = payload.totp_enabled
+        cfg.sms_enabled = payload.sms_enabled
+        cfg.recovery_codes_enabled = payload.recovery_codes_enabled
+    else:
+        cfg = AuthConfig(
+            user_id=user.id if user else None,
+            passkeys_registered=payload.passkeys_registered,
+            totp_enabled=payload.totp_enabled,
+            sms_enabled=payload.sms_enabled,
+            recovery_codes_enabled=payload.recovery_codes_enabled
+        )
+        db.add(cfg)
+
+    db.commit()
+
+    fallback_methods = []
+    if cfg.sms_enabled: fallback_methods.append("sms")
+    if cfg.totp_enabled: fallback_methods.append("totp")
+    if cfg.recovery_codes_enabled: fallback_methods.append("recovery_codes")
+
+    risk = compute_fallback_risk(cfg.passkeys_registered, cfg.totp_enabled, cfg.sms_enabled, cfg.recovery_codes_enabled)
+    phish = phishing_resistance(cfg.passkeys_registered, cfg.sms_enabled, cfg.totp_enabled)
+
+    rec = []
+    if not cfg.passkeys_registered:
+        rec.append("Enable passkeys (FIDO2/WebAuthn) for phishing-resistant authentication.")
+    if cfg.sms_enabled:
+        rec.append("Disable SMS fallback; prefer passkeys or authenticator apps.")
+    if cfg.totp_enabled and cfg.passkeys_registered:
+        rec.append("Prefer passkeys over TOTP for high-risk flows.")
+    if cfg.recovery_codes_enabled:
+        rec.append("Store recovery codes offline and rotate after use.")
+
+    return PasskeyReadinessOut(
+        username=username,
+        passkeys_registered=bool(cfg.passkeys_registered),
+        fallback_methods=fallback_methods,
+        fallback_risk=risk,
+        phishing_resistance_score=phish,
+        recommendations=rec
+    )
+
+
+Mantieni invariati /, /health, /password/assess, /mfa/*, /risk/score.
+
+4) Riavvio
+
+Stop → Run per rigenerare le tabelle e caricare i nuovi endpoint.
+
+5) Test rapidi
+
+Configura per un utente:
+
+curl -sS -X POST http://localhost:5000/passkeys/config \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"alice","passkeys_registered":true,"totp_enabled":true,"sms_enabled":false,"recovery_codes_enabled":true}' | jq
+
+
+Controlla readiness:
+
+curl -sS "http://localhost:5000/passkeys/readiness?username=alice" | jq
+
+
+Esempio atteso (indicativo):
+
+{
+  "username": "alice",
+  "passkeys_registered": true,
+  "fallback_methods": ["totp", "recovery_codes"],
+  "fallback_risk": 30,
+  "phishing_resistance_score": 90,
+  "recommendations": [
+    "Prefer passkeys over TOTP for high-risk flows.",
+    "Store recovery codes offline and rotate after use."
+  ]
+}
+
+
+Con questo hai il primo blocco differenziante: misuri “quanto un’identità è pronta per passkeys” e “quanto è esposta via fallback phishabili”.
+Quando vuoi, preparo anche il widget UI “Passkey Readiness” (badge + barra rischio) da aggiungere a /ui.

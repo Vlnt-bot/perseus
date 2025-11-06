@@ -55,3 +55,18 @@ class RiskScoreIn(BaseModel):
 class RiskScoreOut(BaseModel):
     risk_score: float
     reasons: List[str]
+
+class PasskeyConfigIn(BaseModel):
+    username: Optional[str] = None
+    passkeys_registered: bool = False
+    totp_enabled: bool = False
+    sms_enabled: bool = False
+    recovery_codes_enabled: bool = True
+
+class PasskeyReadinessOut(BaseModel):
+    username: str
+    passkeys_registered: bool
+    fallback_methods: List[str]
+    fallback_risk: int
+    phishing_resistance_score: int
+    recommendations: List[str]

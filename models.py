@@ -36,3 +36,15 @@ class EventLog(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     user = relationship("User", back_populates="events")
+
+class AuthConfig(Base):
+    __tablename__ = "auth_config"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    passkeys_registered = Column(Boolean, default=False)
+    totp_enabled = Column(Boolean, default=False)
+    sms_enabled = Column(Boolean, default=False)
+    recovery_codes_enabled = Column(Boolean, default=True)
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
+    user = relationship("User")
