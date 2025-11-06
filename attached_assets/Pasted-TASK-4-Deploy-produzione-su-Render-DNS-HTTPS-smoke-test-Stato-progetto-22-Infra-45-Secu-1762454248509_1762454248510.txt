@@ -1,0 +1,187 @@
+TASK #4 — Deploy produzione su Render + DNS + HTTPS + smoke test
+Stato progetto: 22% Infra: 45% Security: 100% Database: 100%
+Obiettivo: pubblicare PERSEUS su Render in ambiente production, agganciare il dominio perseus.lyras.ai, forzare HTTPS, validare i flussi WebAuthn e i job di backup/retention.
+
+✅ Comandi da eseguire su Replit (shell)
+
+
+Tag release + push
+
+
+git checkout main
+git pull
+git merge --no-edit release/v1.1-security || true
+git tag -a v1.1.0 -m "PERSEUS 1.1 — hardened"
+git push origin main --tags
+
+
+
+Genera segreti forti (salvali nel tuo password manager)
+
+
+python - << 'PY'
+import secrets, base64, os
+print("SESSION_SECRET =", secrets.token_hex(32))          # 256-bit
+print("JWT_INTERNAL_SECRET =", secrets.token_hex(32))     # 256-bit
+print("FERNET_KEY =", base64.urlsafe_b64encode(os.urandom(32)).decode())
+PY
+
+
+
+Preflight env (verifica locali, non committare)
+
+
+cat > .env.deploy << 'ENV'
+# --- REQUIRED ---
+DATABASE_URL=postgresql://user:pass@host:5432/perseus
+SESSION_SECRET=<copia-da-step-2>
+FERNET_KEY=<copia-da-step-2>
+RP_ID=perseus.lyras.ai
+RP_ORIGIN=https://perseus.lyras.ai
+HIBP_USER_AGENT=PERSEUS-Security-Platform
+
+# --- SECURITY ---
+FORCE_HTTPS=true
+HSTS_MAX_AGE=31536000
+JWT_INTERNAL_SECRET=<copia-da-step-2>
+JWT_INTERNAL_AUD=perseus-internal
+JWT_INTERNAL_ISS=lyras-core
+RATE_LIMIT_WEBAUTHN_PER_MIN=30
+RATE_LIMIT_ASSESS_PER_MIN=120
+
+# --- OPS ---
+EVENTLOG_RETENTION_DAYS=90
+PG_BACKUP_DIR=/app/backups
+PG_BACKUP_RETENTION_DAYS=30
+ENV_NAME=production
+
+# --- CONSTELLATION (se usi LYRAS Core) ---
+# CONSTELLATION_BASE_URL=https://constellation.lyras.ai/api
+# CONSTELLATION_API_KEY=<key>
+# LICENSE_KEY=<key>
+ENV
+python scripts/preflight.py && echo "[OK] preflight env base"
+
+
+
+Sanity run (locale)
+
+
+./start.sh &
+sleep 3
+curl -sS http://localhost:8000/healthz
+curl -sS http://localhost:8000/readyz
+pkill -f gunicorn || true
+
+
+🛠️ Passi su Render (UI) — rapidi
+
+
+Create Web Service → “Use existing repo” → Render rileva render.yaml (autoDeploy OFF).
+
+
+Environment → aggiungi tutte le variabili di .env.deploy (copiaincolla valori generati).
+
+
+PostgreSQL → punta a DATABASE_URL del tuo DB gestito (Render/Railway/RDS).
+
+
+Deploy → “Manual Deploy” dal branch main (tag v1.1.0 incluso).
+
+
+Cron Jobs → da render.yaml: verifica presenti
+
+
+perseus-db-backup (03:00 UTC)
+
+
+retention (04:00 UTC) (se l’hai aggiunto nel file; altrimenti crea un secondo cron che esegue python scripts/db_retention.py)
+
+
+
+
+
+🌐 DNS + HTTPS
+
+
+In Render: Add Custom Domain → perseus.lyras.ai → Render mostra target CNAME.
+
+
+Nel DNS del dominio lyras.ai: crea CNAME
+
+
+Name: perseus
+
+
+Value: il dominio onrender.com indicato
+
+
+TTL: 300s
+
+
+
+
+Attendi il certificato TLS (pochi minuti).
+
+
+Verifica che FORCE_HTTPS=true sia attivo (HSTS verrà inviato).
+
+
+
+Nota WebAuthn: RP_ID deve essere suffix dell’origin. Con RP_ORIGIN=https://perseus.lyras.ai, l’RP_ID perseus.lyras.ai è corretto.
+Se in futuro vuoi supportare più sottodomini, puoi passare a RP_ID=lyras.ai.
+
+
+🔍 Smoke test post‑deploy
+Esegui dalla tua macchina o da Replit puntando al dominio Render/public URL:
+# Liveness / readiness
+curl -sS https://<your-render-url>/healthz
+curl -sS https://<your-render-url>/readyz
+
+# Headers di sicurezza
+curl -I https://<your-render-url>/healthz | egrep "Content-Security|Strict-Transport|X-Frame|X-Content|Referrer|Permissions"
+
+# Rate-limit (dovresti ricevere 429 se superi soglia)
+for i in {1..130}; do curl -s -X POST https://<your-render-url>/password/assess -H "Content-Type: application/json" -d '{"password":"test123"}' > /dev/null; done
+curl -s -X POST https://<your-render-url>/password/assess -H "Content-Type: application/json" -d '{"password":"test123"}'
+
+# WebAuthn flow (manuale da browser)
+# 1) Apri UI → "Register Passkey"
+# 2) Verifica in logs il signCount e la creazione credenziale
+
+
+🧯 Rollback veloce
+
+
+In Render: Disable Auto‑Deploy, apri Deploys → “Rollback” al last successful build.
+
+
+Oppure dal repo: git revert <commit> → push → manual deploy.
+
+
+Per disattivare temporaneamente header/redirect: FORCE_HTTPS=false e redeploy (solo per debug).
+
+
+
+🎯 Criteri di accettazione
+
+
+GET /healthz e GET /readyz 200 dal dominio pubblico.
+
+
+Header di sicurezza presenti nelle response.
+
+
+Cron backup e retention visibili nella sezione Jobs (Render) e loggano “ok”.
+
+
+WebAuthn: registrazione e autenticazione riuscite con RP_ID/Origin corretti.
+
+
+Audit: GET /admin/audit?last=50 risponde con eventi.
+
+
+
+🔄 Aggiorna progressi al termine di TASK #4
+Stato progetto: 35% Infra: 75% Security: 100% Database: 100%
+Quando confermi deploy riuscito, passo alla TASK #5 — Dashboard & Analytics (grafici, filtri, timeline EventLog, KPI sicurezza) con percentuali aggiornate.
