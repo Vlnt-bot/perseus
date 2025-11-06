@@ -146,6 +146,10 @@ button:hover { filter:brightness(1.1); transform:translateY(-2px); }
 .rba-small { font-size:12px; color:#94a3b8; }
 .rba-row { display:flex; align-items:center; justify-content:space-between; gap:10px }
 .rba-toggle { display:flex; align-items:center; gap:8px; font-size:12px; color:#9ca3af; margin:8px 0 10px }
+
+/* === Identity Anomaly Card === */
+.anom-title{font-family:'Orbitron',sans-serif;font-size:18px;letter-spacing:.5px;margin:0 0 12px}
+.anom-note{font-size:12px;color:#9ca3af;margin:4px 0 10px}
 </style>
 </head>
 
@@ -205,6 +209,21 @@ button:hover { filter:brightness(1.1); transform:translateY(-2px); }
     <button id="checkRBA" style="margin-top:6px">Check Decision</button>
   </div>
 
+  <div class="container" id="anomCard">
+    <div class="anom-title">Identity Anomaly</div>
+    <div class="anom-note">Behavioral anomaly score with explainable reasons.</div>
+
+    <div class="meter-label">
+      <span>Anomaly score (0–100)</span><span id="anomVal">–</span>
+    </div>
+    <div class="meter"><div class="fill" id="anomFill"></div></div>
+
+    <div class="meter-label" style="margin-top:10px"><span>Reasons</span></div>
+    <ul class="recs" id="anomReasons"></ul>
+
+    <button id="anomRecalc" style="margin-top:8px">Recompute</button>
+  </div>
+
 <script>
 document.getElementById("analyzeBtn").addEventListener("click", async ()=>{
   const pw=document.getElementById("pw").value.trim();
@@ -232,6 +251,10 @@ document.getElementById("analyzeBtn").addEventListener("click", async ()=>{
     `;
     if(ok){
       result.innerHTML += `<br><strong>Compliant frameworks:</strong> ${ok}`;
+    }
+
+    if (typeof data.identity_anomaly_score !== 'undefined') {
+      updateAnomalyUI(data.identity_anomaly_score, data.identity_anomaly_reasons || []);
     }
   }catch(e){
     result.innerText="❌ Connection error to PERSEUS engine.";
@@ -387,6 +410,47 @@ if(analyzeBtn){
     setTimeout(()=>renderRBA(u, false), 150);
   });
 }
+
+function updateAnomalyUI(score, reasons){
+  const s = Math.max(0, Math.min(100, Number(score||0)));
+  document.getElementById('anomVal').textContent = `${s.toFixed(1)}%`;
+  document.getElementById('anomFill').style.width = `${s}%`;
+  const ul = document.getElementById('anomReasons');
+  ul.innerHTML = "";
+  (reasons||[]).forEach(r=>{
+    const li = document.createElement('li');
+    li.textContent = r;
+    ul.appendChild(li);
+  });
+}
+
+async function recalculateAnomaly(username){
+  const u = (username||"").trim() || "anonymous";
+  const deviceId = localStorage.getItem('perseus_device') || "web-client";
+  try{
+    const res = await fetch('/identity/anomaly',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({
+        username: u,
+        signals: {
+          device_id: deviceId,
+          hour: new Date().getHours()
+        }
+      })
+    });
+    if(!res.ok) throw new Error('HTTP '+res.status);
+    const data = await res.json();
+    updateAnomalyUI(data.anomaly_score, data.reasons);
+  }catch(e){
+    updateAnomalyUI(0, []);
+  }
+}
+
+document.getElementById('anomRecalc')?.addEventListener('click', async ()=>{
+  const username = document.getElementById('user')?.value || "";
+  await recalculateAnomaly(username);
+});
 </script>
 </body>
 </html>

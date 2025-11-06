@@ -169,10 +169,33 @@ def password_assess(payload: PasswordAssessIn, db: Session = Depends(get_db)):
     ))
     db.commit()
 
+    anomaly_score = None
+    anomaly_reasons = None
     try:
         if user:
             update_identity_profile(db, user.id)
             db.commit()
+            
+            hour = None
+            if payload.context and payload.context.local_time:
+                try:
+                    from datetime import datetime as dt
+                    hour = dt.fromisoformat(payload.context.local_time.replace('Z', '+00:00')).hour
+                except Exception:
+                    pass
+            if hour is None:
+                from datetime import datetime as dt
+                hour = dt.utcnow().hour
+            
+            device_id = payload.context.device_id if payload.context else None
+            signals = {
+                "entropy_bits": entropy,
+                "zxcvbn_score": score,
+                "device_id": device_id,
+                "hour": hour,
+                "pwned": pwned
+            }
+            anomaly_score, anomaly_reasons, _ = compute_anomaly(db, user.id, signals)
     except Exception:
         pass
 
@@ -184,7 +207,9 @@ def password_assess(payload: PasswordAssessIn, db: Session = Depends(get_db)):
         pattern_flags=[PatternFlag(**f) for f in flags],
         policy_results=policies,
         risk_score=risk,
-        recommendations=rec
+        recommendations=rec,
+        identity_anomaly_score=float(anomaly_score) if anomaly_score is not None else None,
+        identity_anomaly_reasons=anomaly_reasons
     )
 
 @app.post("/mfa/setup", response_model=MFASetupOut)

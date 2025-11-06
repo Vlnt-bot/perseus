@@ -30,6 +30,8 @@ class PasswordAssessOut(BaseModel):
     policy_results: List[PolicyCheck]
     risk_score: float
     recommendations: List[str]
+    identity_anomaly_score: Optional[float] = None
+    identity_anomaly_reasons: Optional[List[str]] = None
 
 class MFASetupIn(BaseModel):
     username: str

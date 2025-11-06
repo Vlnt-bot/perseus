@@ -1,0 +1,140 @@
+Task: Estendere static/index.html aggiungendo la card Identity Anomaly (inglese).
+La card deve aggiornarsi automaticamente dopo “Analyze Security” usando i campi restituiti da /password/assess (identity_anomaly_score, identity_anomaly_reasons). Se non presenti, deve fare fallback su POST /fingerprint/analyze.
+1) CSS — aggiungi in fondo al <style>
+/* === Identity Anomaly Card === */
+.anom-title{font-family:'Orbitron',sans-serif;font-size:18px;letter-spacing:.5px;margin:0 0 12px}
+.anom-note{font-size:12px;color:#9ca3af;margin:4px 0 10px}
+
+(riusiamo già .meter, .fill, .meter-label, .recs definiti prima)
+2) HTML — incolla sotto la RBA Decision card:
+<div class="container" id="anomCard">
+  <div class="anom-title">Identity Anomaly</div>
+  <div class="anom-note">Behavioral anomaly score with explainable reasons.</div>
+
+  <div class="meter-label">
+    <span>Anomaly score (0–100)</span><span id="anomVal">–</span>
+  </div>
+  <div class="meter"><div class="fill" id="anomFill"></div></div>
+
+  <div class="meter-label" style="margin-top:10px"><span>Reasons</span></div>
+  <ul class="recs" id="anomReasons"></ul>
+
+  <button id="anomRecalc" style="margin-top:8px">Recompute</button>
+</div>
+
+3) JS — in coda al <script> aggiungi:
+function updateAnomalyUI(score, reasons){
+  const s = Math.max(0, Math.min(100, Number(score||0)));
+  document.getElementById('anomVal').textContent = `${s}%`;
+  document.getElementById('anomFill').style.width = `${s}%`;
+  const ul = document.getElementById('anomReasons');
+  ul.innerHTML = "";
+  (reasons||[]).forEach(r=>{
+    const li = document.createElement('li');
+    li.textContent = r;
+    ul.appendChild(li);
+  });
+}
+
+async function fingerprintAnalyzeFallback(username, dataFromAssess){
+  const u = (username||"").trim() || "anonymous";
+  const deviceId = localStorage.getItem('perseus_device') || "web-client";
+  const length = (document.getElementById('pw')?.value||"").length;
+  const body = {
+    username: u,
+    signals: {
+      entropy_bits: Number(dataFromAssess?.entropy_bits)||0,
+      zxcvbn_score: Number(dataFromAssess?.zxcvbn_score)||0,
+      length: length
+    },
+    context: { device_id: deviceId }
+  };
+  const res = await fetch('/fingerprint/analyze',{
+    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)
+  });
+  if(!res.ok) throw new Error('HTTP '+res.status);
+  return res.json();
+}
+
+// Hook dentro al flusso "Analyze Security":
+// trova il bottone già esistente e attacca un listener che, dopo il rendering dei risultati,
+// aggiorna la card Identity Anomaly con i dati dell'assessment (o fallback).
+const _btnAnalyze = document.getElementById('analyzeBtn');
+if(_btnAnalyze){
+  // Wrappa l'handler esistente senza romperlo
+  const oldHandler = _btnAnalyze.onclick || null;
+  _btnAnalyze.addEventListener('click', async ()=>{
+    // interponi un piccolo ritardo per aspettare il fetch /password/assess
+    setTimeout(async ()=>{
+      try{
+        // Prova a leggere l’ultimo risultato già mostrato in UI recuperando di nuovo i dati dall’endpoint
+        // ma senza reinviare la password: rifai la richiesta come prima (migliore: integrare direttamente nello stesso fetch)
+        // Per semplicità usiamo un piccolo hack: ricalcoliamo via fingerprint/analyze usando i dati presenti
+        const username = (document.getElementById('user')?.value)||"";
+        // Se possibile, otteniamo gli ultimi dati dall’ultimo analyze: re-eseguiamo una richiesta leggera
+        // Meglio ancora: aggancia il rendering dentro al fetch di /password/assess (vedi nota sotto)
+        // Qui facciamo fallback robusto:
+        // 1) tentiamo di leggere dell'oggetto "data" se è disponibile in window (se hai già estratto in un ref globale)
+        // 2) altrimenti chiamiamo fingerprint/analyze con i segnali principali
+        const res = await fingerprintAnalyzeFallback(username, /* dataFromAssess */ {});
+        updateAnomalyUI(res.anomaly_score, res.reasons);
+      }catch(e){
+        // UI fallback
+        updateAnomalyUI(0, []);
+      }
+    }, 250);
+  });
+}
+
+// Pulsante manuale "Recompute"
+document.getElementById('anomRecalc')?.addEventListener('click', async ()=>{
+  try{
+    const username = (document.getElementById('user')?.value)||"";
+    const res = await fingerprintAnalyzeFallback(username, {});
+    updateAnomalyUI(res.anomaly_score, res.reasons);
+  }catch(e){
+    updateAnomalyUI(0, []);
+  }
+});
+
+
+Nota (miglioria consigliata): se hai il codice del fetch di /password/assess nello stesso file, subito dopo:
+const data = await res.json();
+
+aggiungi anche:
+if (typeof data.identity_anomaly_score !== 'undefined') {
+  updateAnomalyUI(data.identity_anomaly_score, data.identity_anomaly_reasons || []);
+} else {
+  const username = (document.getElementById('user')?.value)||"";
+  const res2 = await fingerprintAnalyzeFallback(username, data);
+  updateAnomalyUI(res2.anomaly_score, res2.reasons);
+}
+
+Questo evita la seconda chiamata quando l’API già restituisce lo score.
+
+4) Riavvio & test
+
+
+Apri /ui, inserisci username, Analyze Security → la card Identity Anomaly si popola.
+
+
+Fai 5–6 analisi con lo stesso device (baseline) → lo score tende a basso.
+
+
+Cambia device (dev‑NEW) simulando in console:
+localStorage.removeItem('perseus_device'); location.reload();
+
+poi Analyze Security → lo score sale e vedi le reasons (“New device observed”, ecc.).
+
+
+
+Se vuoi, nel prossimo step passiamo al Punto 6/7:
+
+
+Attacker View (simulazione didattica dei pattern) oppure
+
+
+WebAuthn (passkeys reali) con /webauthn/* (registration/authentication).
+
+
+Dimmi la priorità e preparo il comando con percentuale aggiornata.
