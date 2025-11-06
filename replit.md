@@ -14,6 +14,7 @@ The system features a Web UI served at `/ui` with a **LYRAS color scheme** (purp
 - **Passkey Readiness Card** with visual meters for phishing-resistance score and fallback risk, showing active authentication methods.
 - **RBA Decision Card** providing real-time risk-based authentication decisions with color-coded status, live countdowns, and reasons.
 - **Identity Anomaly Card** displaying behavioral anomaly scores (0-100) with explainable reasons, auto-refreshing after password analysis.
+- **Attacker View Card** showing how automated attackers parse passwords with crack-time estimates (online/offline), detected patterns (dictionary, keyboard, sequence, repeat), and actionable recommendations.
 
 ### Technical Implementations
 - **FastAPI Backend**: Provides a fully functional REST API with Swagger documentation and CORS enabled.
@@ -45,7 +46,7 @@ The system features a Web UI served at `/ui` with a **LYRAS color scheme** (purp
 
 ## API Endpoints
 
-### Identity Fingerprint & Anomaly Detection (NEW)
+### Identity Fingerprint & Anomaly Detection
 - `GET /identity/fingerprint?username=...` - Retrieve aggregated behavioral baseline for a user
   - Returns: events count, entropy_avg/std, zxcvbn_avg, top_device with share, hour_mean (circadian), window_hours, extra (flag counts)
   - Automatically updates baseline from last 50 PASSWORD_ASSESS events
@@ -54,6 +55,16 @@ The system features a Web UI served at `/ui` with a **LYRAS color scheme** (purp
   - Returns: anomaly_score (0-100), reasons array (explainable), baseline snapshot
   - Anomaly factors: entropy z-score drops, new device vs dominant baseline, atypical login hours, weak passwords, breaches
   - Use case: SOC analysts can see "Entropy drop vs baseline (z=1.72)" + "New device vs dominant baseline"
+
+### Attacker View (NEW)
+- `POST /attacker/view` - Educational endpoint showing how automated attackers would analyze a password
+  - Accepts: password (required), username (optional)
+  - Returns: guess_scenarios (online slow/fast, offline), patterns, dictionary_hits, keyboard_walks, sequences, repeats, suggestions
+  - **Privacy-first**: Stateless endpoint with no database logging or password persistence
+  - Crack-time scenarios: Online throttled (100/hour), online fast (10/sec), offline fast hashing (1e10/sec)
+  - Pattern detection: Dictionary words, keyboard walks, sequences, repeats from zxcvbn analysis
+  - Actionable suggestions: Based on detected weaknesses and zxcvbn feedback
+  - Use case: Security awareness and educational tool for demonstrating password attack vectors
 
 ## External Dependencies
 - **FastAPI**: Web framework for building APIs.
