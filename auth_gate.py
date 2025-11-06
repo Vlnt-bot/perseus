@@ -75,7 +75,7 @@ footer{{margin-top:12px;text-align:center;font-size:11px;color:#94a3b8;opacity:.
     <button type="submit">Enter</button>
     <div class="msg">{msg}</div>
   </form>
-  <footer>Protected Preview • LYRAS.AI</footer>
+  <footer>Protected Preview • PERSEUS</footer>
 </div>
 </body></html>"""
 
