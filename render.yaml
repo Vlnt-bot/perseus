@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: perseus
+    runtime: docker
+    region: oregon
+    plan: starter
+    branch: main
+    autoDeploy: false
+    healthCheckPath: /healthz
+    envVars:
+      - key: PORT
+        value: "8000"
+      - key: DATABASE_URL
+        sync: false
+      - key: FERNET_KEY
+        sync: false
+      - key: SESSION_SECRET
+        sync: false
+      - key: RP_ID
+        value: "perseus.lyras.ai"
+      - key: RP_ORIGIN
+        value: "https://perseus.lyras.ai"
+      - key: ISSUER_NAME
+        value: "PERSEUS"
+      - key: HIBP_USER_AGENT
+        value: "PERSEUS-Security-Platform"
+      - key: LOG_LEVEL
+        value: "INFO"
+      - key: CONSTELLATION_INTERVAL
+        value: "60"
+      - key: GUNICORN_WORKERS
+        value: "2"

@@ -1,0 +1,185 @@
+TASK #1 — Containerizza PERSEUS e prepara il deploy (Render/Railway/AWS)
+Stato progetto: 0% Infra & Deployment: 0%
+
+Obiettivo: creare gli artefatti di deploy (Dockerfile, wsgi, start script, env template, config Render) senza cambiare logica applicativa.
+
+✅ Comandi da eseguire su Replit (shell)
+
+Esegui in ordine. Tutti i file vengono creati con contenuti già pronti.
+
+Crea branch di lavoro
+
+git checkout -b release/v1.1-infra || git checkout -b release/v1.1-infra
+
+
+Installa dipendenze runtime per produzione (se mancano)
+
+pip install --upgrade pip
+pip install gunicorn gevent psycopg2-binary python-dotenv
+
+
+Congela le dipendenze
+
+pip freeze | grep -v "pkg-resources" > requirements.txt
+
+
+Entry-point WSGI resiliente (tenta create_app(), fallback app)
+
+cat << 'PY' > wsgi.py
+try:
+    from perseus.app import create_app
+    application = create_app()
+except Exception:
+    try:
+        from app import create_app
+        application = create_app()
+    except Exception:
+        from app import app as application  # fallback: oggetto Flask 'app'
+if __name__ == "__main__":
+    application.run(host="0.0.0.0", port=8000)
+PY
+
+
+Gunicorn config (log leggibili in PaaS, rispetto X-Forwarded-Proto)
+
+cat << 'PY' > gunicorn.conf.py
+bind = "0.0.0.0:8000"
+workers = 2
+worker_class = "gevent"
+timeout = 120
+accesslog = "-"
+errorlog = "-"
+forwarded_allow_ips = "*"
+proxy_protocol = True
+PY
+
+
+Template variabili d’ambiente (da copiare su PaaS)
+
+cat << 'ENV' > .env.example
+# === PERSEUS 1.1 ENV (example) ===
+FLASK_ENV=production
+PORT=8000
+
+# Identity / security
+RP_ID=perseus.lyras.ai
+SECRET_KEY=change-me
+JWT_SECRET=change-me-too
+HEARTBEAT_INTERVAL_MS=30000
+
+# Database (PostgreSQL)
+DATABASE_URL=postgresql+psycopg2://user:pass@host:5432/perseus
+
+# LYRAS Constellation
+CONSTELLATION_API_BASE=https://constellation.lyras.ai/api
+CONSTELLATION_LICENSE_KEY=your-license-key
+
+# Logging
+LOG_LEVEL=INFO
+EVENTLOG_RETENTION_DAYS=90
+ENV
+
+
+Script di avvio con preflight variabili (fail-fast)
+
+mkdir -p scripts
+cat << 'PY' > scripts/preflight.py
+import os, sys
+REQUIRED = ["SECRET_KEY", "JWT_SECRET", "RP_ID", "DATABASE_URL"]
+missing = [k for k in REQUIRED if not os.getenv(k)]
+if missing:
+    print(f"[PRE-FLIGHT] Variabili mancanti: {', '.join(missing)}", file=sys.stderr)
+    sys.exit(1)
+print("[PRE-FLIGHT] OK: env di base presente")
+PY
+
+cat << 'SH' > start.sh
+#!/usr/bin/env bash
+set -euo pipefail
+python scripts/preflight.py
+exec gunicorn wsgi:application -c gunicorn.conf.py
+SH
+chmod +x start.sh
+
+
+Dockerfile produzione (Python 3.11 slim)
+
+cat << 'DOCKER' > Dockerfile
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends build-essential libpq-dev curl && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt /app/
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY . /app/
+
+ENV PORT=8000
+CMD ["bash", "-lc", "./start.sh"]
+DOCKER
+
+
+Config Render (se scegli Render; per Railway basta il Dockerfile)
+
+cat << 'YAML' > render.yaml
+services:
+  - type: web
+    name: perseus
+    runtime: docker
+    autoDeploy: false
+    envVars:
+      - key: SECRET_KEY
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: RP_ID
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: HEARTBEAT_INTERVAL_MS
+        value: "30000"
+      - key: LOG_LEVEL
+        value: "INFO"
+YAML
+
+
+Endpoint healthcheck (se non esiste già) — aggiungi questo snippet dove inizializzi l’app Flask
+
+# aggiungere UNA sola volta nel file dove esiste 'app' o dentro create_app()
+try:
+    from flask import Blueprint, jsonify
+    health_bp = Blueprint("health", __name__)
+    @health_bp.route("/healthz")
+    def healthz():
+        return jsonify(status="ok"), 200
+    app.register_blueprint(health_bp)
+except Exception:
+    # se usi create_app(), incolla questo blocco dentro la funzione dopo aver creato 'app'
+    pass
+
+
+Commit e push
+
+git add .
+git commit -m "infra: add Dockerfile, wsgi, start.sh, env template, render config"
+git push origin release/v1.1-infra || true
+
+🎯 Criteri di accettazione
+
+requirements.txt, wsgi.py, gunicorn.conf.py, .env.example, start.sh, Dockerfile, render.yaml presenti in repo.
+
+Avvio locale in Replit: ./start.sh esegue preflight e lancia gunicorn senza errori (con env valorizzato).
+
+Raggiungibile GET /healthz (200, {"status":"ok"}).
+
+Al completamento di TASK #1, aggiorna progressi così:
+Stato progetto: 5% Infra & Deployment: 20%
+
+Dimmi quando è eseguita: passo alla TASK #2 (PostgreSQL + backup automatici) con i comandi esatti e l’aggiornamento percentuale.

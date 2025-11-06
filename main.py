@@ -104,6 +104,7 @@ def meta():
     return {"status": "PERSEUS API running", "health": "/health", "docs": "/docs"}
 
 @app.get("/health")
+@app.get("/healthz")
 def health():
     return {"status": "ok"}
 
