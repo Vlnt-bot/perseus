@@ -167,12 +167,12 @@ footer {{
 
 <form method="POST" action="/login">
   <label>Access code</label>
-  <input name="code" type="password" placeholder="Enter code" required>
+  <input name="code" type="password" placeholder="Access code" required>
   <button type="submit">Enter</button>
   <div class="msg">{msg}</div>
 </form>
 
-<footer>Protected Preview • PERSEUS</footer>
+<footer>Protected Preview • PERSEUS.LYRAS.AI</footer>
 
 </body></html>"""
 
