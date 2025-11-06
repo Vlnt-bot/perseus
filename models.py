@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, JSON, Text
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, JSON, Text, Float
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from db import Base
@@ -57,3 +57,24 @@ class AuthAttempt(Base):
     device = Column(String(255), nullable=True)
     success = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+class IdentityProfile(Base):
+    __tablename__ = "identity_profiles"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), unique=True, nullable=True)
+    events = Column(Integer, default=0)
+
+    entropy_avg = Column(Float, nullable=True)
+    entropy_std = Column(Float, nullable=True)
+    zxcvbn_avg = Column(Float, nullable=True)
+
+    top_device = Column(String(255), nullable=True)
+    top_device_share = Column(Float, nullable=True)
+
+    hour_mean = Column(Integer, nullable=True)
+    window_hours = Column(Integer, nullable=True)
+
+    extra = Column(JSON, default=dict)
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
+    user = relationship("User")

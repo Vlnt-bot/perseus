@@ -82,3 +82,31 @@ class RBADecisionOut(BaseModel):
     reasons: List[str]
     throttle_seconds: int = 0
     block_seconds: int = 0
+
+class IdentityProfileOut(BaseModel):
+    username: str
+    events: int = 0
+    entropy_avg: Optional[float] = None
+    entropy_std: Optional[float] = None
+    zxcvbn_avg: Optional[float] = None
+    top_device: Optional[str] = None
+    top_device_share: Optional[float] = None
+    hour_mean: Optional[int] = None
+    window_hours: Optional[int] = None
+    extra: Optional[Dict[str, Any]] = None
+
+class IdentitySignals(BaseModel):
+    entropy_bits: Optional[float] = None
+    zxcvbn_score: Optional[int] = None
+    device_id: Optional[str] = None
+    hour: Optional[int] = None
+    pwned: Optional[bool] = None
+
+class IdentityAnomalyIn(BaseModel):
+    username: str
+    signals: IdentitySignals
+
+class IdentityAnomalyOut(BaseModel):
+    anomaly_score: float
+    reasons: List[str]
+    baseline: IdentityProfileOut

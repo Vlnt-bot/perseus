@@ -12,7 +12,8 @@ from schemas import (
     MFASetupIn, MFASetupOut, MFAVerifyIn, MFAVerifyOut,
     RiskScoreIn, RiskScoreOut,
     PasskeyConfigIn, PasskeyReadinessOut,
-    RBADecisionIn, RBADecisionOut
+    RBADecisionIn, RBADecisionOut,
+    IdentityProfileOut, IdentityAnomalyIn, IdentityAnomalyOut
 )
 from hibp import pwned_password_check
 from patterns import analyze_patterns
@@ -21,6 +22,7 @@ from risk import compute_risk
 from zxcvbn import zxcvbn
 from totp import create_secret, encrypt_secret, decrypt_secret, provisioning_uri, qr_base64, verify_code
 from security import record_and_decide
+from fingerprint import update_identity_profile, compute_anomaly
 
 app = FastAPI(title="PERSEUS", version="0.1.0")
 
@@ -166,6 +168,13 @@ def password_assess(payload: PasswordAssessIn, db: Session = Depends(get_db)):
         }
     ))
     db.commit()
+
+    try:
+        if user:
+            update_identity_profile(db, user.id)
+            db.commit()
+    except Exception:
+        pass
 
     return PasswordAssessOut(
         zxcvbn_score=score,
@@ -391,3 +400,49 @@ def rba_decision(payload: RBADecisionIn, request: Request, db: Session = Depends
 
     return RBADecisionOut(action=action, level=level, reasons=reasons,
                           throttle_seconds=int(th_secs), block_seconds=int(bl_secs))
+
+@app.get("/identity/fingerprint", response_model=IdentityProfileOut)
+def identity_fingerprint(username: str, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.username == username).one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    prof = update_identity_profile(db, user.id)
+    db.commit()
+    return IdentityProfileOut(
+        username=username,
+        events=prof.events or 0,
+        entropy_avg=prof.entropy_avg,
+        entropy_std=prof.entropy_std,
+        zxcvbn_avg=prof.zxcvbn_avg,
+        top_device=prof.top_device,
+        top_device_share=prof.top_device_share,
+        hour_mean=prof.hour_mean,
+        window_hours=prof.window_hours,
+        extra=prof.extra
+    )
+
+@app.post("/identity/anomaly", response_model=IdentityAnomalyOut)
+def identity_anomaly(payload: IdentityAnomalyIn, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.username == payload.username).one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    prof = update_identity_profile(db, user.id)
+    db.flush()
+    score, reasons, prof = compute_anomaly(db, user.id, payload.signals.model_dump())
+    db.commit()
+    return IdentityAnomalyOut(
+        anomaly_score=float(score),
+        reasons=reasons,
+        baseline=IdentityProfileOut(
+            username=payload.username,
+            events=prof.events or 0,
+            entropy_avg=prof.entropy_avg,
+            entropy_std=prof.entropy_std,
+            zxcvbn_avg=prof.zxcvbn_avg,
+            top_device=prof.top_device,
+            top_device_share=prof.top_device_share,
+            hour_mean=prof.hour_mean,
+            window_hours=prof.window_hours,
+            extra=prof.extra
+        )
+    )
