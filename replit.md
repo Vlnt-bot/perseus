@@ -27,13 +27,14 @@ The system features a Web UI served at `/ui` with a **LYRAS color scheme** (purp
 - **Anti-Stuffing Intelligence with RBA Decision Engine**: Uses a 60-second sliding window to detect credential stuffing via distinct username attempts, implementing a tiered response system (allow, MFA, throttle, block) and configurable thresholds. Supports `X-Forwarded-For` / `X-Real-IP`.
 - **Identity Fingerprint & Anomaly Baselines**: Calculates aggregated user behavioral baselines (entropy, device, circadian patterns) and detects anomalies with explainable scoring (e.g., entropy drops, new devices, atypical login hours). No sensitive data is stored.
 - **WebAuthn/Passkeys (FIDO2)**: Full phishing-resistant authentication using FIDO2 protocol with credential registration/authentication flows, public key cryptography (private keys on device), sign count validation for cloned credential detection, per-user challenge state management, Base64URL encoding compliance, and exclusion/allow credential lists for UX optimization.
+- **Constellation Protocol**: Automated heartbeat system for LYRAS Core integration with periodic health checks (configurable interval, default 60s), usage beacon tracking (EventLog counts by type over 60-min window), license status management, exponential backoff on errors, and graceful degraded mode when CONSTELLATION_BASE_URL is not configured. Status visible via `/admin/status` endpoint and UI pill indicator (green/amber/red).
 
 ### System Design Choices
 - **Database**: PostgreSQL for production readiness, managing user accounts, MFA secrets, event logs, authentication configurations, attempts, and identity profiles.
 - **Core Modules**:
     - `main.py`: FastAPI application.
     - `db.py`: SQLAlchemy configuration.
-    - `models.py`: Database models for `User`, `MFASecret`, `EventLog`, `AuthConfig`, `AuthAttempt`, `IdentityProfile`, `WebAuthnCredential`.
+    - `models.py`: Database models for `User`, `MFASecret`, `EventLog`, `AuthConfig`, `AuthAttempt`, `IdentityProfile`, `WebAuthnCredential`, `ModuleStatus`.
     - `schemas.py`: Pydantic schemas.
     - `hibp.py`: HIBP breach checker.
     - `patterns.py`: Advanced password pattern analysis.
@@ -43,6 +44,7 @@ The system features a Web UI served at `/ui` with a **LYRAS color scheme** (purp
     - `security.py`: Anti-stuffing intelligence.
     - `fingerprint.py`: Identity baseline and anomaly detection.
     - `webauthn.py`: WebAuthn/Passkeys FIDO2 implementation.
+    - `constellation.py`: Heartbeat loop and LYRAS Core integration.
     - `static/index.html`: Web UI.
 - **Event Logging**: Comprehensive event logging and audit trail without logging sensitive data.
 
@@ -86,6 +88,14 @@ The system features a Web UI served at `/ui` with a **LYRAS color scheme** (purp
   - Validates signature, checks sign count for cloning detection
   - Updates stored sign count, returns authentication result
   - Use case: Phishing-resistant authentication without passwords
+
+### Constellation Protocol & System Status
+- `GET /admin/status` - Module health and license status endpoint (publicly accessible)
+  - Returns: module name, version, last_heartbeat_at timestamp, ok flag (heartbeat freshness), license_status, error message
+  - Freshness check: ok=true if heartbeat received within 2×CONSTELLATION_INTERVAL seconds
+  - Modes: "unknown" (never connected), "disabled" (CONSTELLATION_BASE_URL not set), "active" (license valid), "expired", etc.
+  - Use case: Monitoring, observability, and UI status pill display
+  - Background: Heartbeat loop runs every CONSTELLATION_INTERVAL (default 60s) sending usage data to LYRAS Core
 
 ## External Dependencies
 - **FastAPI**: Web framework for building APIs.
