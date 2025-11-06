@@ -1,12 +1,14 @@
 import os
 import math
+import asyncio
+import datetime
 from fastapi import FastAPI, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 from db import Base, engine, get_db
-from models import User, MFASecret, EventLog, AuthConfig, AuthAttempt, WebAuthnCredential
+from models import User, MFASecret, EventLog, AuthConfig, AuthAttempt, WebAuthnCredential, ModuleStatus
 from schemas import (
     PasswordAssessIn, PasswordAssessOut, PatternFlag,
     MFASetupIn, MFASetupOut, MFAVerifyIn, MFAVerifyOut,
@@ -27,6 +29,7 @@ from fingerprint import update_identity_profile, compute_anomaly
 from webauthn import begin_registration, complete_registration, begin_auth, complete_auth
 from fido2.utils import websafe_encode
 from auth_gate import gate_middleware, handle_login
+from constellation import heartbeat_loop
 
 app = FastAPI(title="PERSEUS", version="0.1.0")
 
@@ -41,6 +44,10 @@ app.add_middleware(
 
 
 Base.metadata.create_all(bind=engine)
+
+@app.on_event("startup")
+async def _constellation_start():
+    asyncio.create_task(heartbeat_loop())
 
 app.middleware("http")(gate_middleware)
 
@@ -87,6 +94,22 @@ def meta():
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+@app.get("/admin/status")
+def admin_status(db: Session = Depends(get_db)):
+    st = db.query(ModuleStatus).filter(ModuleStatus.module=="perseus").one_or_none()
+    if not st:
+        return {"module":"perseus","version":"0.1.0","heartbeat":"never","license_status":"unknown","ok":False}
+    INTERVAL = int(os.getenv("CONSTELLATION_INTERVAL","60"))
+    fresh = (datetime.datetime.utcnow() - st.last_heartbeat_at).total_seconds() <= (2*INTERVAL)
+    return {
+        "module": st.module,
+        "version": st.version,
+        "last_heartbeat_at": st.last_heartbeat_at.isoformat()+"Z",
+        "ok": bool(st.heartbeat_ok and fresh),
+        "license_status": st.license_status,
+        "error": st.error,
+    }
 
 @app.post("/password/assess", response_model=PasswordAssessOut)
 def password_assess(payload: PasswordAssessIn, db: Session = Depends(get_db)):
