@@ -37,6 +37,9 @@ PERSEUS is a comprehensive password security analysis and multi-factor authentic
   - GET /passkeys/readiness and POST /passkeys/config endpoints
   - Calculates fallback_risk (0-100) and phishing_resistance_score (0-100)
   - Provides recommendations for improving authentication security
+  - **UI Card with visual meters**: displays phishing-resistance score and fallback risk with color-coded progress bars
+  - **Fallback methods badges**: shows active authentication methods (passkeys, TOTP, SMS, recovery codes)
+  - **Auto-refresh integration**: automatically updates readiness after password analysis
 - All features verified working correctly by architect review
 
 ## Project Architecture
@@ -64,6 +67,9 @@ PERSEUS is a comprehensive password security analysis and multi-factor authentic
 ### Web Interface
 - `GET /ui` - Interactive web UI with LYRAS color scheme
   - Features: password analysis, real-time results, device tracking
+  - **Passkey Readiness Card**: visual display of phishing-resistance score, fallback risk, fallback methods badges, and security recommendations
+  - Automatic readiness check after password analysis
+  - Manual "Check Readiness" button for independent assessment
 
 ### Health Check
 - `GET /` - API status and documentation links
