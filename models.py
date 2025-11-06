@@ -48,3 +48,12 @@ class AuthConfig(Base):
     updated_at = Column(DateTime, default=datetime.utcnow)
 
     user = relationship("User")
+
+class AuthAttempt(Base):
+    __tablename__ = "auth_attempts"
+    id = Column(Integer, primary_key=True)
+    username = Column(String(255), nullable=True, index=True)
+    ip = Column(String(64), nullable=False, index=True)
+    device = Column(String(255), nullable=True)
+    success = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.utcnow)

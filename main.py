@@ -1,17 +1,18 @@
 import os
 import math
-from fastapi import FastAPI, Depends, HTTPException, Query
+from fastapi import FastAPI, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 from db import Base, engine, get_db
-from models import User, MFASecret, EventLog, AuthConfig
+from models import User, MFASecret, EventLog, AuthConfig, AuthAttempt
 from schemas import (
     PasswordAssessIn, PasswordAssessOut, PatternFlag,
     MFASetupIn, MFASetupOut, MFAVerifyIn, MFAVerifyOut,
     RiskScoreIn, RiskScoreOut,
-    PasskeyConfigIn, PasskeyReadinessOut
+    PasskeyConfigIn, PasskeyReadinessOut,
+    RBADecisionIn, RBADecisionOut
 )
 from hibp import pwned_password_check
 from patterns import analyze_patterns
@@ -19,6 +20,7 @@ from policy import simulate_policies_v2
 from risk import compute_risk
 from zxcvbn import zxcvbn
 from totp import create_secret, encrypt_secret, decrypt_secret, provisioning_uri, qr_base64, verify_code
+from security import record_and_decide
 
 app = FastAPI(title="PERSEUS", version="0.1.0")
 
@@ -35,6 +37,15 @@ app.add_middleware(
 app.mount("/ui", StaticFiles(directory="static", html=True), name="ui")
 
 Base.metadata.create_all(bind=engine)
+
+def _client_ip(req: Request, fallback: str | None = None) -> str:
+    xff = req.headers.get("x-forwarded-for")
+    if xff:
+        return xff.split(",")[0].strip()
+    xr = req.headers.get("x-real-ip")
+    if xr:
+        return xr.strip()
+    return fallback or "0.0.0.0"
 
 def compute_fallback_risk(passkeys: bool, totp: bool, sms: bool, rc: bool) -> int:
     """
@@ -353,3 +364,30 @@ def set_passkeys_config(payload: PasskeyConfigIn, db: Session = Depends(get_db))
         phishing_resistance_score=phish,
         recommendations=rec
     )
+
+@app.post("/rba/decision", response_model=RBADecisionOut)
+def rba_decision(payload: RBADecisionIn, request: Request, db: Session = Depends(get_db)):
+    username = payload.username or "anonymous"
+    ip = (payload.context.ip if payload.context and payload.context.ip else None)
+    ip = ip or _client_ip(request)
+
+    action, reasons, th_secs, bl_secs = record_and_decide(ip, username, payload.success)
+
+    db.add(AuthAttempt(username=username, ip=ip, device=(payload.context.device_id if payload.context else None),
+                       success=bool(payload.success)))
+    db.add(EventLog(event_type="RBA_DECISION", success=(action in ("allow", "mfa")),
+                    ip=ip, device=(payload.context.device_id if payload.context else None),
+                    details={"action": action, "reasons": reasons, "throttle": th_secs, "block": bl_secs,
+                             "username": username}))
+    db.commit()
+
+    level = "low"
+    if action == "mfa":
+        level = "medium"
+    elif action == "throttle":
+        level = "high"
+    elif action == "block":
+        level = "critical"
+
+    return RBADecisionOut(action=action, level=level, reasons=reasons,
+                          throttle_seconds=int(th_secs), block_seconds=int(bl_secs))

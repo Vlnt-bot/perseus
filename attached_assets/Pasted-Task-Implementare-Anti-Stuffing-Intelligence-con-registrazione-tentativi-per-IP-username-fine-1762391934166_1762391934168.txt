@@ -1,0 +1,226 @@
+Task: Implementare “Anti‑Stuffing Intelligence” con:
+
+registrazione tentativi per IP/username,
+
+finestra mobile (60s) con soglie per throttle e block,
+
+rilevazione “multi‑user per IP” (pattern stuffing),
+
+endpoint POST /rba/decision che ritorna action: allow|mfa|throttle|block, motivazioni e durate,
+
+persistenza tentativi in DB e evento su EventLog,
+
+lettura IP reale da X-Forwarded-For (Replit proxy).
+
+1) Crea security.py (nuovo file)
+import os, time
+from collections import deque, defaultdict
+from typing import Deque, Dict, Tuple, List, Optional
+
+# Parametri configurabili via env
+WINDOW_SEC = int(os.getenv("STUFF_WINDOW_SEC", "60"))
+THROTTLE_SEC = int(os.getenv("STUFF_THROTTLE_SEC", "30"))
+BLOCK_SEC = int(os.getenv("STUFF_BLOCK_SEC", "120"))
+
+# Soglie euristiche (finestra WINDOW_SEC)
+# throttle se molte richieste ravvicinate su pochi user
+THROTTLE_ATTEMPTS = int(os.getenv("STUFF_THROTTLE_ATTEMPTS", "15"))
+THROTTLE_DISTINCT_USERS = int(os.getenv("STUFF_THROTTLE_DISTINCT_USERS", "3"))
+# block se pattern massivo su più user
+BLOCK_ATTEMPTS = int(os.getenv("STUFF_BLOCK_ATTEMPTS", "30"))
+BLOCK_DISTINCT_USERS = int(os.getenv("STUFF_BLOCK_DISTINCT_USERS", "6"))
+
+# Stato in‑memory (volatile, riavvio = reset)
+_attempts_by_ip: Dict[str, Deque[Tuple[float, str, bool]]] = defaultdict(deque)  # (ts, username, success)
+_blocked_until: Dict[str, float] = {}  # ip -> epoch
+_throttled_until: Dict[str, float] = {}  # ip -> epoch
+
+def _prune(ip: str, now: float):
+    dq = _attempts_by_ip[ip]
+    while dq and (now - dq[0][0] > WINDOW_SEC):
+        dq.popleft()
+
+def record_and_decide(ip: str, username: str, success: Optional[bool]) -> Tuple[str, List[str], int, int]:
+    """
+    Registra l'evento in memoria e decide l'azione:
+    ritorna (action, reasons, throttle_seconds, block_seconds)
+    Priorità: block > throttle > mfa > allow
+    """
+    now = time.time()
+    # Se già bloccato
+    if ip in _blocked_until and _blocked_until[ip] > now:
+        remain = int(_blocked_until[ip] - now)
+        return ("block", [f"IP temporarily blocked ({remain}s left)."], 0, remain)
+
+    # Se già throttled
+    if ip in _throttled_until and _throttled_until[ip] > now:
+        remain = int(_throttled_until[ip] - now)
+        return ("throttle", [f"IP temporarily throttled ({remain}s left)."], remain, 0)
+
+    # Registra tentativo
+    _attempts_by_ip[ip].append((now, username or "", bool(success)))
+    _prune(ip, now)
+
+    # Metriche finestra
+    window = list(_attempts_by_ip[ip])
+    attempts = len(window)
+    distinct_users = len(set(u for _, u, _ in window if u))
+    last20 = window[-20:] if len(window) >= 20 else window
+    failures = sum(1 for _, _, s in last20 if s is False)
+    failure_rate = failures / max(1, len(last20))
+
+    reasons = [f"window_attempts={attempts}", f"distinct_users={distinct_users}", f"failure_rate_last20={failure_rate:.2f}"]
+
+    # Regole di block (pattern stuffing evidente)
+    if attempts >= BLOCK_ATTEMPTS and distinct_users >= BLOCK_DISTINCT_USERS:
+        _blocked_until[ip] = now + BLOCK_SEC
+        return ("block", reasons + ["credential stuffing pattern detected"], 0, BLOCK_SEC)
+
+    # Regole di throttle (bombardamento mirato)
+    if attempts >= THROTTLE_ATTEMPTS and distinct_users >= THROTTLE_DISTINCT_USERS:
+        _throttled_until[ip] = now + THROTTLE_SEC
+        return ("throttle", reasons + ["high velocity from single IP"], THROTTLE_SEC, 0)
+
+    # Regola MFA (fallimenti elevati nell'ultima finestra)
+    if failure_rate >= 0.8 and len(last20) >= 10:
+        return ("mfa", reasons + ["elevated failure rate, require step-up"], 0, 0)
+
+    return ("allow", reasons, 0, 0)
+
+def clear_memory_state():
+    _attempts_by_ip.clear()
+    _blocked_until.clear()
+    _throttled_until.clear()
+
+2) Aggiorna models.py — aggiungi tabella tentativi
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey
+from datetime import datetime
+
+class AuthAttempt(Base):
+    __tablename__ = "auth_attempts"
+    id = Column(Integer, primary_key=True)
+    username = Column(String(255), nullable=True, index=True)
+    ip = Column(String(64), nullable=False, index=True)
+    device = Column(String(255), nullable=True)
+    success = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+La creazione tabella avverrà con Base.metadata.create_all(...) già presente in main.py.
+
+3) Aggiorna schemas.py — nuovi schemi RBA
+class RBADecisionIn(BaseModel):
+    username: Optional[str] = None
+    success: Optional[bool] = None
+    context: Optional[Context] = None  # ip, device_id, user_agent
+
+class RBADecisionOut(BaseModel):
+    action: str  # allow | mfa | throttle | block
+    level: str   # low | medium | high | critical
+    reasons: List[str]
+    throttle_seconds: int = 0
+    block_seconds: int = 0
+
+4) Aggiorna main.py — nuovo endpoint /rba/decision
+
+Import:
+
+from fastapi import Request
+from models import User, MFASecret, EventLog, AuthConfig, AuthAttempt
+from schemas import RBADecisionIn, RBADecisionOut
+from security import record_and_decide
+
+
+Helper per IP reale:
+
+def _client_ip(req: Request, fallback: str | None = None) -> str:
+    # Replit/Proxy: X-Forwarded-For può contenere lista "ip1, ip2, ..."
+    xff = req.headers.get("x-forwarded-for")
+    if xff:
+        return xff.split(",")[0].strip()
+    xr = req.headers.get("x-real-ip")
+    if xr:
+        return xr.strip()
+    return fallback or "0.0.0.0"
+
+
+Endpoint:
+
+@app.post("/rba/decision", response_model=RBADecisionOut)
+def rba_decision(payload: RBADecisionIn, request: Request, db: Session = Depends(get_db)):
+    username = payload.username or "anonymous"
+    ip = (payload.context.ip if payload.context and payload.context.ip else None)
+    ip = ip or _client_ip(request)
+
+    # Registra tentativo (in memoria + DB)
+    action, reasons, th_secs, bl_secs = record_and_decide(ip, username, payload.success)
+
+    # Persistenza base
+    db.add(AuthAttempt(username=username, ip=ip, device=(payload.context.device_id if payload.context else None),
+                       success=bool(payload.success)))
+    db.add(EventLog(event_type="RBA_DECISION", success=(action in ("allow", "mfa")),
+                    ip=ip, device=(payload.context.device_id if payload.context else None),
+                    details={"action": action, "reasons": reasons, "throttle": th_secs, "block": bl_secs,
+                             "username": username}))
+    db.commit()
+
+    # livello
+    level = "low"
+    if action == "mfa":
+        level = "medium"
+    elif action == "throttle":
+        level = "high"
+    elif action == "block":
+        level = "critical"
+
+    return RBADecisionOut(action=action, level=level, reasons=reasons,
+                          throttle_seconds=int(th_secs), block_seconds=int(bl_secs))
+
+
+Non tocchiamo /password/assess o /mfa/* per non rompere flussi esistenti. /rba/decision è idempotente per valutare rischio/mitigazione in tempo reale.
+
+5) Smoke test (Console Replit)
+# 1) Decisione singola (allow atteso)
+curl -sS -X POST http://localhost:5000/rba/decision \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"alice","success":false,"context":{"device_id":"ui"}}' | jq
+
+# 2) Simula stuffing (stesso IP, user diversi → throttle/block)
+for u in a b c d e f g; do \
+curl -sS -X POST http://localhost:5000/rba/decision \
+  -H 'Content-Type: application/json' \
+  -d "{\"username\":\"user_$u\",\"success\":false,\"context\":{\"device_id\":\"ui\"}}"; \
+done | jq -s '.[-1]'
+
+# 3) Durante block, verifica risposta "block" con seconds remaining
+curl -sS -X POST http://localhost:5000/rba/decision \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"zzz","success":false}' | jq
+
+
+Nota: Replit usa un IP condiviso in ingresso; i test sopra triggerano facilmente le soglie.
+
+6) (Opzionale) Variabili di tuning in Secrets
+
+Aggiungi in Tools → Secrets per personalizzare senza cambiare codice:
+
+STUFF_WINDOW_SEC=60
+STUFF_THROTTLE_SEC=30
+STUFF_BLOCK_SEC=120
+STUFF_THROTTLE_ATTEMPTS=15
+STUFF_THROTTLE_DISTINCT_USERS=3
+STUFF_BLOCK_ATTEMPTS=30
+STUFF_BLOCK_DISTINCT_USERS=6
+
+
+Esito atteso:
+
+/rba/decision ritorna allow in condizioni normali.
+
+Con molte richieste da stesso IP verso molti username scatta throttle o block con motivazioni (reasons) e secondi residui.
+
+auth_attempts registra storicità; EventLog cattura audit per SOC.
+
+Progress: 40% → 50% ✅
+
+Vuoi che il prossimo step sia il widget UI “RBA Decision” (badge live allow/mfa/throttle/block, con countdown) o passiamo subito al Punto 5: Identity Fingerprint & Anomaly Baselines?

@@ -13,6 +13,7 @@ PERSEUS is a comprehensive password security analysis and multi-factor authentic
 - ✅ Dynamic risk scoring engine with full contextual anomaly detection
 - ✅ TOTP-based MFA with encrypted secrets
 - ✅ **Passkey Readiness & Fallback Risk Analysis** (NEW)
+- ✅ **Anti-Stuffing Intelligence with RBA Decision Engine** (NEW)
 - ✅ PostgreSQL database (production-ready)
 - ✅ Complete REST API with Swagger documentation
 - ✅ CORS enabled for cross-origin requests
@@ -56,6 +57,17 @@ PERSEUS is a comprehensive password security analysis and multi-factor authentic
   - Passkeys reduce risk score by -5 points
   - SMS fallback increases risk score by +10 points
   - Transparency messages added to risk reasons
+- **Anti-Stuffing Intelligence** (2025-11-06)
+  - New security.py module with record_and_decide logic
+  - 60-second sliding window for attempt tracking
+  - Throttle threshold: 15 attempts from 3+ distinct users
+  - Block threshold: 30 attempts from 6+ distinct users
+  - MFA step-up for 80%+ failure rate
+  - POST /rba/decision endpoint for real-time risk decisions
+  - AuthAttempt table for persistent attempt tracking
+  - X-Forwarded-For / X-Real-IP support for proxy environments
+  - Configurable via environment variables (STUFF_*)
+  - Returns action (allow|mfa|throttle|block), level, reasons, and countdown timers
 - All features verified working correctly by architect review
 
 ## Project Architecture
@@ -63,13 +75,14 @@ PERSEUS is a comprehensive password security analysis and multi-factor authentic
 ### Core Modules
 - **main.py**: FastAPI application with REST endpoints, CORS, and static file serving
 - **db.py**: SQLAlchemy database configuration
-- **models.py**: Database models (User, MFASecret, EventLog, AuthConfig)
+- **models.py**: Database models (User, MFASecret, EventLog, AuthConfig, AuthAttempt)
 - **schemas.py**: Pydantic schemas for API validation
 - **hibp.py**: Have I Been Pwned breach checker with k-anonymity and 15-min cache
 - **patterns.py**: Advanced password pattern analysis
 - **policy.py**: Policy compliance simulator (NIST 800-63-4, PCI DSS 4.0.1) with explainability
 - **risk.py**: Dynamic risk scoring engine
 - **totp.py**: TOTP MFA with Fernet encryption
+- **security.py**: Anti-stuffing intelligence with RBA decision engine
 - **static/index.html**: Web UI with LYRAS design (purple-cyan gradient)
 
 ### Database Schema
@@ -77,6 +90,7 @@ PERSEUS is a comprehensive password security analysis and multi-factor authentic
 - **mfa_secrets**: Encrypted TOTP secrets (Fernet encryption)
 - **event_logs**: Security audit trail (no sensitive data logged)
 - **auth_config**: Passkey and authentication method configuration per user
+- **auth_attempts**: Authentication attempt tracking for anti-stuffing intelligence
 
 ## API Endpoints
 
@@ -111,6 +125,12 @@ PERSEUS is a comprehensive password security analysis and multi-factor authentic
 - `POST /passkeys/config` - Configure authentication methods for a user
   - Accepts: username, passkeys_registered, totp_enabled, sms_enabled, recovery_codes_enabled
   - Returns: updated readiness status with risk scores
+
+### Anti-Stuffing RBA (NEW)
+- `POST /rba/decision` - Real-time risk-based authentication decision
+  - Accepts: username, success (bool), context (ip, device_id)
+  - Returns: action (allow|mfa|throttle|block), level (low|medium|high|critical), reasons, throttle_seconds, block_seconds
+  - Features: 60s sliding window, multi-user detection, configurable thresholds
 
 ## Security Features
 
@@ -159,12 +179,34 @@ Dynamic 0-100 score based on:
 - Tracks authentication methods: passkeys (FIDO2/WebAuthn), TOTP, SMS, recovery codes
 - Provides actionable recommendations for improving authentication security
 
+### Anti-Stuffing Intelligence
+- **Sliding Window Tracking**: 60-second window for detecting attack patterns
+- **Multi-User Detection**: Identifies credential stuffing via distinct username attempts from single IP
+- **Tiered Response System**:
+  - **Allow** (level: low): Normal authentication flow
+  - **MFA** (level: medium): Step-up authentication when failure rate ≥80%
+  - **Throttle** (level: high): Temporary delay when ≥15 attempts from ≥3 users
+  - **Block** (level: critical): Hard block when ≥30 attempts from ≥6 users
+- **Proxy-Aware**: Reads real client IP from X-Forwarded-For / X-Real-IP headers
+- **Persistent Tracking**: AuthAttempt table maintains historical data for forensics
+- **Event Logging**: All decisions logged to EventLog for audit trail
+- **Configurable Thresholds**: Tunable via environment variables (STUFF_WINDOW_SEC, STUFF_THROTTLE_ATTEMPTS, etc.)
+
 ## Environment Configuration
 Required secrets (already configured):
 - `FERNET_KEY`: Encryption key for TOTP secrets
 - `DATABASE_URL`: Database connection string
 - `HIBP_USER_AGENT`: User agent for HIBP API
 - `ISSUER_NAME`: MFA issuer name for authenticator apps
+
+Optional anti-stuffing tuning (defaults shown):
+- `STUFF_WINDOW_SEC=60`: Sliding window duration in seconds
+- `STUFF_THROTTLE_SEC=30`: Throttle duration in seconds
+- `STUFF_BLOCK_SEC=120`: Block duration in seconds
+- `STUFF_THROTTLE_ATTEMPTS=15`: Attempts threshold for throttle
+- `STUFF_THROTTLE_DISTINCT_USERS=3`: Distinct users threshold for throttle
+- `STUFF_BLOCK_ATTEMPTS=30`: Attempts threshold for block
+- `STUFF_BLOCK_DISTINCT_USERS=6`: Distinct users threshold for block
 
 ## Testing
 
@@ -201,6 +243,21 @@ curl -X POST http://localhost:5000/password/assess \
 curl -X POST http://localhost:5000/mfa/setup \
   -H 'Content-Type: application/json' \
   -d '{"username": "alice"}'
+```
+
+#### Test Anti-Stuffing RBA
+```bash
+# Single decision (allow expected)
+curl -X POST http://localhost:5000/rba/decision \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"alice","success":false,"context":{"device_id":"ui"}}'
+
+# Simulate credential stuffing (throttle/block expected)
+for u in {a..t}; do
+  curl -X POST http://localhost:5000/rba/decision \
+    -H 'Content-Type: application/json' \
+    -d "{\"username\":\"user_$u\",\"success\":false}";
+done
 ```
 
 ## Dependencies

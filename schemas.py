@@ -70,3 +70,15 @@ class PasskeyReadinessOut(BaseModel):
     fallback_risk: int
     phishing_resistance_score: int
     recommendations: List[str]
+
+class RBADecisionIn(BaseModel):
+    username: Optional[str] = None
+    success: Optional[bool] = None
+    context: Optional[Context] = None
+
+class RBADecisionOut(BaseModel):
+    action: str
+    level: str
+    reasons: List[str]
+    throttle_seconds: int = 0
+    block_seconds: int = 0
