@@ -38,8 +38,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# UI statica (non toccare / e /health)
-app.mount("/ui", StaticFiles(directory="static", html=True), name="ui")
 
 Base.metadata.create_all(bind=engine)
 
@@ -78,10 +76,6 @@ def phishing_resistance(passkeys: bool, sms: bool, totp: bool) -> int:
     if totp:
         score -= 10
     return max(0, min(100, score))
-
-@app.get("/")
-def root():
-    return {"status": "PERSEUS API running", "health": "/health", "docs": "/docs"}
 
 @app.get("/health")
 def health():
@@ -585,3 +579,5 @@ def webauthn_auth_finish(payload: dict, db: Session = Depends(get_db)):
         cred.sign_count = new_sign_count
         db.commit()
     return {"authenticated": bool(ok)}
+
+app.mount("/", StaticFiles(directory="static", html=True), name="ui")
