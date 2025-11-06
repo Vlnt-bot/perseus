@@ -10,4 +10,4 @@ qrcode[pil]
 cryptography
 python-multipart
 psycopg2-binary
-psycopg2-binary
+fido2
