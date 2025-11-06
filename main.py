@@ -32,13 +32,16 @@ from constellation import heartbeat_loop
 from webauthn import (
     generate_registration_options, generate_authentication_options,
     verify_registration_response, verify_authentication_response,
+    options_to_json,
 )
 from webauthn.helpers.structs import (
     AuthenticatorSelectionCriteria, UserVerificationRequirement,
     AttestationConveyancePreference, PublicKeyCredentialDescriptor,
     PublicKeyCredentialType, RegistrationCredential, AuthenticationCredential,
+    ResidentKeyRequirement,
 )
 from passkeys import rp_info, b64url_encode, b64url_decode
+import json
 
 app = FastAPI(title="PERSEUS", version="0.1.0")
 
@@ -586,12 +589,12 @@ def webauthn_register_options(payload: WebAuthnUserIn, request: Request, db: Ses
         user_id=str(user.id).encode(), user_name=u, user_display_name=payload.display_name or u,
         attestation=AttestationConveyancePreference.NONE,
         authenticator_selection=AuthenticatorSelectionCriteria(
-            resident_key="preferred", user_verification=UserVerificationRequirement.PREFERRED),
+            resident_key=ResidentKeyRequirement.PREFERRED, user_verification=UserVerificationRequirement.PREFERRED),
         exclude_credentials=exclude,
     )
     db.add(WebAuthnChallenge(username=u, kind="register", challenge=options.challenge))
     db.commit()
-    return WebAuthnOptionsOut(publicKey=options.model_dump(by_alias=True))
+    return WebAuthnOptionsOut(publicKey=json.loads(options_to_json(options)))
 
 @app.post("/webauthn/register/verify")
 def webauthn_register_verify(payload: WebAuthnVerifyIn, request: Request, db: Session = Depends(get_db)):
@@ -636,7 +639,7 @@ def webauthn_authn_options(payload: WebAuthnUserIn, request: Request, db: Sessio
     options = generate_authentication_options(rp_id=rp_id, allow_credentials=allow, user_verification=UserVerificationRequirement.PREFERRED)
     db.add(WebAuthnChallenge(username=u, kind="authenticate", challenge=options.challenge))
     db.commit()
-    return WebAuthnOptionsOut(publicKey=options.model_dump(by_alias=True))
+    return WebAuthnOptionsOut(publicKey=json.loads(options_to_json(options)))
 
 @app.post("/webauthn/authenticate/verify")
 def webauthn_authn_verify(payload: WebAuthnVerifyIn, request: Request, db: Session = Depends(get_db)):

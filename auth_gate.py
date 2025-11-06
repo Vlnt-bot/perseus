@@ -43,7 +43,7 @@ def valid_session(req: Request) -> bool:
         return False
 
 def should_bypass(path: str) -> bool:
-    return path.startswith("/login") or path.startswith("/health") or path.startswith("/admin/status")
+    return path.startswith("/login") or path.startswith("/health") or path.startswith("/admin/status") or path.startswith("/webauthn/")
 
 async def gate_middleware(request: Request, call_next):
     if not SECRET:
