@@ -125,3 +125,14 @@ class AttackerViewOut(BaseModel):
     sequences: List[str]
     repeats: List[str]
     suggestions: List[str]
+
+class WebAuthnUserIn(BaseModel):
+    username: str
+    display_name: Optional[str] = None
+
+class WebAuthnOptionsOut(BaseModel):
+    publicKey: Dict[str, Any]
+
+class WebAuthnVerifyIn(BaseModel):
+    username: str
+    credential: Dict[str, Any]
