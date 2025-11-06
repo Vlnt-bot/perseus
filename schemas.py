@@ -112,3 +112,16 @@ class IdentityAnomalyOut(BaseModel):
     anomaly_score: float
     reasons: List[str]
     baseline: IdentityProfileOut
+
+class AttackerViewIn(BaseModel):
+    username: Optional[str] = None
+    password: str
+
+class AttackerViewOut(BaseModel):
+    guess_scenarios: Dict[str, str]
+    patterns: List[PatternFlag]
+    dictionary_hits: List[str]
+    keyboard_walks: List[str]
+    sequences: List[str]
+    repeats: List[str]
+    suggestions: List[str]
