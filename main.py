@@ -1,16 +1,17 @@
 import os
 import math
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import FastAPI, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 from db import Base, engine, get_db
-from models import User, MFASecret, EventLog
+from models import User, MFASecret, EventLog, AuthConfig
 from schemas import (
     PasswordAssessIn, PasswordAssessOut, PatternFlag,
     MFASetupIn, MFASetupOut, MFAVerifyIn, MFAVerifyOut,
-    RiskScoreIn, RiskScoreOut
+    RiskScoreIn, RiskScoreOut,
+    PasskeyConfigIn, PasskeyReadinessOut
 )
 from hibp import pwned_password_check
 from patterns import analyze_patterns
@@ -34,6 +35,33 @@ app.add_middleware(
 app.mount("/ui", StaticFiles(directory="static", html=True), name="ui")
 
 Base.metadata.create_all(bind=engine)
+
+def compute_fallback_risk(passkeys: bool, totp: bool, sms: bool, rc: bool) -> int:
+    """
+    0 (low) → 100 (high). Penalizza fallback phishable.
+    """
+    risk = 0
+    risk += 60 if not passkeys else 10
+    if sms:
+        risk += 20
+    if totp:
+        risk += 10
+    if rc:
+        risk += 10
+    return max(0, min(100, risk))
+
+def phishing_resistance(passkeys: bool, sms: bool, totp: bool) -> int:
+    """
+    0 (poor) → 100 (excellent). Premia metodi non-phishable.
+    """
+    score = 100
+    if not passkeys:
+        score -= 40
+    if sms:
+        score -= 40
+    if totp:
+        score -= 10
+    return max(0, min(100, score))
 
 @app.get("/")
 def root():
@@ -196,3 +224,107 @@ def risk_score(payload: RiskScoreIn, db: Session = Depends(get_db)):
         last_device=last_device
     )
     return RiskScoreOut(risk_score=risk, reasons=reasons)
+
+@app.get("/passkeys/readiness", response_model=PasskeyReadinessOut)
+def passkeys_readiness(username: str = Query(default="anonymous"), db: Session = Depends(get_db)):
+    user = None
+    if username and username != "anonymous":
+        user = db.query(User).filter(User.username == username).one_or_none()
+
+    cfg = None
+    if user:
+        cfg = db.query(AuthConfig).filter(AuthConfig.user_id == user.id).one_or_none()
+
+    if not cfg:
+        cfg = AuthConfig(
+            user_id=user.id if user else None,
+            passkeys_registered=False,
+            totp_enabled=bool(user and user.mfa_enabled),
+            sms_enabled=False,
+            recovery_codes_enabled=True
+        )
+
+    fallback_methods = []
+    if cfg.sms_enabled: fallback_methods.append("sms")
+    if cfg.totp_enabled: fallback_methods.append("totp")
+    if cfg.recovery_codes_enabled: fallback_methods.append("recovery_codes")
+
+    risk = compute_fallback_risk(cfg.passkeys_registered, cfg.totp_enabled, cfg.sms_enabled, cfg.recovery_codes_enabled)
+    phish = phishing_resistance(cfg.passkeys_registered, cfg.sms_enabled, cfg.totp_enabled)
+
+    rec = []
+    if not cfg.passkeys_registered:
+        rec.append("Enable passkeys (FIDO2/WebAuthn) for phishing-resistant authentication.")
+    if cfg.sms_enabled:
+        rec.append("Disable SMS fallback; prefer passkeys or authenticator apps.")
+    if cfg.totp_enabled and cfg.passkeys_registered:
+        rec.append("Prefer passkeys over TOTP for high-risk flows.")
+    if cfg.recovery_codes_enabled:
+        rec.append("Store recovery codes offline and rotate after use.")
+
+    return PasskeyReadinessOut(
+        username=username,
+        passkeys_registered=bool(cfg.passkeys_registered),
+        fallback_methods=fallback_methods,
+        fallback_risk=risk,
+        phishing_resistance_score=phish,
+        recommendations=rec
+    )
+
+@app.post("/passkeys/config", response_model=PasskeyReadinessOut)
+def set_passkeys_config(payload: PasskeyConfigIn, db: Session = Depends(get_db)):
+    username = payload.username or "anonymous"
+    user = None
+    if username != "anonymous":
+        user = db.query(User).filter(User.username == username).one_or_none()
+        if not user:
+            user = User(username=username)
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+
+    cfg = db.query(AuthConfig).filter(AuthConfig.user_id == (user.id if user else None)).one_or_none() if user else None
+
+    if cfg:
+        cfg.passkeys_registered = payload.passkeys_registered
+        cfg.totp_enabled = payload.totp_enabled
+        cfg.sms_enabled = payload.sms_enabled
+        cfg.recovery_codes_enabled = payload.recovery_codes_enabled
+    else:
+        cfg = AuthConfig(
+            user_id=user.id if user else None,
+            passkeys_registered=payload.passkeys_registered,
+            totp_enabled=payload.totp_enabled,
+            sms_enabled=payload.sms_enabled,
+            recovery_codes_enabled=payload.recovery_codes_enabled
+        )
+        db.add(cfg)
+
+    db.commit()
+
+    fallback_methods = []
+    if cfg.sms_enabled: fallback_methods.append("sms")
+    if cfg.totp_enabled: fallback_methods.append("totp")
+    if cfg.recovery_codes_enabled: fallback_methods.append("recovery_codes")
+
+    risk = compute_fallback_risk(cfg.passkeys_registered, cfg.totp_enabled, cfg.sms_enabled, cfg.recovery_codes_enabled)
+    phish = phishing_resistance(cfg.passkeys_registered, cfg.sms_enabled, cfg.totp_enabled)
+
+    rec = []
+    if not cfg.passkeys_registered:
+        rec.append("Enable passkeys (FIDO2/WebAuthn) for phishing-resistant authentication.")
+    if cfg.sms_enabled:
+        rec.append("Disable SMS fallback; prefer passkeys or authenticator apps.")
+    if cfg.totp_enabled and cfg.passkeys_registered:
+        rec.append("Prefer passkeys over TOTP for high-risk flows.")
+    if cfg.recovery_codes_enabled:
+        rec.append("Store recovery codes offline and rotate after use.")
+
+    return PasskeyReadinessOut(
+        username=username,
+        passkeys_registered=bool(cfg.passkeys_registered),
+        fallback_methods=fallback_methods,
+        fallback_risk=risk,
+        phishing_resistance_score=phish,
+        recommendations=rec
+    )
