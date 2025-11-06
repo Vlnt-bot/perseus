@@ -10,4 +10,4 @@ qrcode[pil]
 cryptography
 python-multipart
 psycopg2-binary
-fido2
+webauthn==2.0.0

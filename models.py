@@ -82,14 +82,22 @@ class IdentityProfile(Base):
 class WebAuthnCredential(Base):
     __tablename__ = "webauthn_credentials"
     id = Column(Integer, primary_key=True)
-    user_id = Column(Integer, ForeignKey("users.id"))
-    credential_id = Column(String, unique=True)
-    public_key = Column(LargeBinary)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    credential_id = Column(String(255), unique=True, nullable=False)
+    public_key = Column(LargeBinary, nullable=False)
     sign_count = Column(Integer, default=0)
-    transports = Column(String, nullable=True)
+    transports = Column(JSON, default=list)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     user = relationship("User")
+
+class WebAuthnChallenge(Base):
+    __tablename__ = "webauthn_challenges"
+    id = Column(Integer, primary_key=True)
+    username = Column(String(255), index=True)
+    kind = Column(String(32), nullable=False)
+    challenge = Column(String(255), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
 
 class ModuleStatus(Base):
     __tablename__ = "module_status"

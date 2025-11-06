@@ -1,0 +1,234 @@
+Task: Implementare WebAuthn/Passkeys reali con Duo webauthn:
+• tabelle credenziali + challenge,
+• endpoint register/options|verify e authenticate/options|verify,
+• aggiornare AuthConfig.passkeys_registered al termine della registrazione,
+• wiring UI per “Register Passkey” e “Use Passkey”,
+• env RP_ID / RP_ORIGIN per dominio perseus.lyras.ai.
+1) requirements.txt — aggiungi
+--------------------------------
+webauthn==2.0.0
+
+2) models.py — aggiungi tabelle
+--------------------------------
+from sqlalchemy import Column, Integer, String, LargeBinary, DateTime, ForeignKey, JSON
+from datetime import datetime
+
+class WebAuthnCredential(Base):
+    __tablename__ = "webauthn_credentials"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    credential_id = Column(String(255), unique=True, nullable=False)   # base64url
+    public_key = Column(LargeBinary, nullable=False)                   # COSE key
+    sign_count = Column(Integer, default=0)
+    transports = Column(JSON, default=[])
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+class WebAuthnChallenge(Base):
+    __tablename__ = "webauthn_challenges"
+    id = Column(Integer, primary_key=True)
+    username = Column(String(255), index=True)
+    kind = Column(String(32), nullable=False)  # "register" | "authenticate"
+    challenge = Column(String(255), nullable=False)  # base64url
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+3) schemas.py — aggiungi schemi minimi
+--------------------------------
+from pydantic import BaseModel
+from typing import Any, Dict, Optional
+
+class WebAuthnUserIn(BaseModel):
+    username: str
+    display_name: Optional[str] = None
+
+class WebAuthnOptionsOut(BaseModel):
+    publicKey: Dict[str, Any]
+
+class WebAuthnVerifyIn(BaseModel):
+    username: str
+    credential: Dict[str, Any]
+
+4) Crea passkeys.py — helper b64 e RP info
+--------------------------------
+import os, base64
+from fastapi import Request
+
+def b64url_encode(b: bytes) -> str:
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+def b64url_decode(s: str) -> bytes:
+    s = s + "=" * ((4 - len(s) % 4) % 4)
+    return base64.urlsafe_b64decode(s.encode())
+
+def rp_info(request: Request):
+    host = (request.headers.get("host") or "").split(":")[0]
+    rp_id = os.getenv("RP_ID", host)
+    origin = os.getenv("RP_ORIGIN", f"https://{host}")
+    rp_name = os.getenv("ISSUER_NAME", "PERSEUS")
+    return rp_id, origin, rp_name
+
+5) main.py — endpoint WebAuthn
+--------------------------------
+from fastapi import Request
+from sqlalchemy.orm import Session
+from webauthn import (
+    generate_registration_options, generate_authentication_options,
+    verify_registration_response, verify_authentication_response,
+)
+from webauthn.helpers.structs import (
+    AuthenticatorSelectionCriteria, UserVerificationRequirement,
+    AttestationConveyancePreference, PublicKeyCredentialDescriptor,
+    PublicKeyCredentialType, RegistrationCredential, AuthenticationCredential,
+)
+from models import WebAuthnCredential, WebAuthnChallenge, User, AuthConfig, EventLog
+from schemas import WebAuthnUserIn, WebAuthnOptionsOut, WebAuthnVerifyIn
+from passkeys import rp_info, b64url_encode, b64url_decode
+
+@app.post("/webauthn/register/options", response_model=WebAuthnOptionsOut)
+def webauthn_register_options(payload: WebAuthnUserIn, request: Request, db: Session = Depends(get_db)):
+    rp_id, origin, rp_name = rp_info(request)
+    u = payload.username.strip()
+    if not u: raise HTTPException(status_code=400, detail="Username required")
+    user = db.query(User).filter(User.username==u).one_or_none()
+    if not user:
+        user = User(username=u); db.add(user); db.commit(); db.refresh(user)
+    creds = db.query(WebAuthnCredential).filter(WebAuthnCredential.user_id==user.id).all()
+    exclude = [PublicKeyCredentialDescriptor(id=b64url_decode(c.credential_id), type=PublicKeyCredentialType.PUBLIC_KEY) for c in creds]
+    options = generate_registration_options(
+        rp_id=rp_id, rp_name=rp_name,
+        user_id=str(user.id).encode(), user_name=u, user_display_name=payload.display_name or u,
+        attestation=AttestationConveyancePreference.NONE,
+        authenticator_selection=AuthenticatorSelectionCriteria(
+            resident_key="preferred", user_verification=UserVerificationRequirement.PREFERRED),
+        exclude_credentials=exclude,
+    )
+    db.add(WebAuthnChallenge(username=u, kind="register", challenge=options.challenge)); db.commit()
+    return WebAuthnOptionsOut(publicKey=options.model_dump(by_alias=True))
+
+@app.post("/webauthn/register/verify")
+def webauthn_register_verify(payload: WebAuthnVerifyIn, request: Request, db: Session = Depends(get_db)):
+    rp_id, origin, rp_name = rp_info(request)
+    u = payload.username.strip()
+    user = db.query(User).filter(User.username==u).one_or_none()
+    if not user: raise HTTPException(status_code=404, detail="User not found")
+    ch = db.query(WebAuthnChallenge).filter(WebAuthnChallenge.username==u, WebAuthnChallenge.kind=="register").order_by(WebAuthnChallenge.id.desc()).first()
+    if not ch: raise HTTPException(status_code=400, detail="Registration challenge not found")
+    cred = RegistrationCredential.parse_obj(payload.credential)
+    v = verify_registration_response(
+        credential=cred, expected_challenge=ch.challenge,
+        expected_rp_id=rp_id, expected_origin=origin, require_user_verification=True)
+    db.add(WebAuthnCredential(
+        user_id=user.id, credential_id=b64url_encode(v.credential_id),
+        public_key=v.credential_public_key, sign_count=v.sign_count or 0,
+        transports=payload.credential.get("transports") or []))
+    cfg = db.query(AuthConfig).filter(AuthConfig.user_id==user.id).one_or_none()
+    if not cfg: cfg = AuthConfig(user_id=user.id); db.add(cfg)
+    cfg.passkeys_registered = True
+    db.add(EventLog(user_id=user.id, event_type="WEBAUTHN_REGISTER", success=True, details={"rp_id": rp_id}))
+    db.commit()
+    return {"registered": True}
+
+@app.post("/webauthn/authenticate/options", response_model=WebAuthnOptionsOut)
+def webauthn_authn_options(payload: WebAuthnUserIn, request: Request, db: Session = Depends(get_db)):
+    rp_id, origin, rp_name = rp_info(request)
+    u = (payload.username or "").strip()
+    if not u: raise HTTPException(status_code=400, detail="Username required")
+    user = db.query(User).filter(User.username==u).one_or_none()
+    if not user: raise HTTPException(status_code=404, detail="User not found")
+    creds = db.query(WebAuthnCredential).filter(WebAuthnCredential.user_id==user.id).all()
+    if not creds: raise HTTPException(status_code=400, detail="No passkeys for this user")
+    allow = [PublicKeyCredentialDescriptor(id=b64url_decode(c.credential_id), type=PublicKeyCredentialType.PUBLIC_KEY) for c in creds]
+    options = generate_authentication_options(rp_id=rp_id, allow_credentials=allow, user_verification=UserVerificationRequirement.PREFERRED)
+    db.add(WebAuthnChallenge(username=u, kind="authenticate", challenge=options.challenge)); db.commit()
+    return WebAuthnOptionsOut(publicKey=options.model_dump(by_alias=True))
+
+@app.post("/webauthn/authenticate/verify")
+def webauthn_authn_verify(payload: WebAuthnVerifyIn, request: Request, db: Session = Depends(get_db)):
+    rp_id, origin, rp_name = rp_info(request)
+    u = payload.username.strip()
+    user = db.query(User).filter(User.username==u).one_or_none()
+    if not user: raise HTTPException(status_code=404, detail="User not found")
+    ch = db.query(WebAuthnChallenge).filter(WebAuthnChallenge.username==u, WebAuthnChallenge.kind=="authenticate").order_by(WebAuthnChallenge.id.desc()).first()
+    if not ch: raise HTTPException(status_code=400, detail="Auth challenge not found")
+    cred = db.query(WebAuthnCredential).filter(WebAuthnCredential.user_id==user.id).first()
+    if not cred: raise HTTPException(status_code=400, detail="No stored credential")
+    assertion = AuthenticationCredential.parse_obj(payload.credential)
+    v = verify_authentication_response(
+        credential=assertion, expected_challenge=ch.challenge,
+        expected_rp_id=rp_id, expected_origin=origin,
+        credential_public_key=cred.public_key, credential_current_sign_count=cred.sign_count,
+        require_user_verification=True)
+    cred.sign_count = v.new_sign_count or cred.sign_count
+    db.add(EventLog(user_id=user.id, event_type="WEBAUTHN_AUTH", success=True, details={"rp_id": rp_id}))
+    db.commit()
+    return {"valid": True}
+
+6) static/index.html — wiring UI (aggiungi due bottoni e JS)
+--------------------------------
+<!-- sotto ai pulsanti esistenti, aggiungi -->
+<div class="btn-row" style="display:flex; gap:8px; margin-top:8px;">
+  <button id="btnPasskeyRegister">Register Passkey</button>
+  <button id="btnPasskeyLogin">Sign in with Passkey</button>
+</div>
+<div id="passkeyMsg" class="muted" style="margin-top:6px;"></div>
+
+<!-- helpers JS da aggiungere in fondo allo <script> -->
+function b64ToBuf(b64){ b64=b64.replace(/-/g,'+').replace(/_/g,'/'); const pad='='.repeat((4 - b64.length % 4) % 4); const bin=atob(b64+pad); const bytes=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i); return bytes.buffer; }
+function bufToB64(buf){ const bytes=new Uint8Array(buf); let bin=''; for(let i=0;i<bytes.length;i++) bin+=String.fromCharCode(bytes[i]); return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''); }
+function inflateRegOptions(o){ o.challenge=b64ToBuf(o.challenge); o.user.id=b64ToBuf(o.user.id); (o.excludeCredentials||[]).forEach(c=>c.id=b64ToBuf(c.id)); return o; }
+function inflateAuthOptions(o){ o.challenge=b64ToBuf(o.challenge); (o.allowCredentials||[]).forEach(c=>c.id=b64ToBuf(c.id)); return o; }
+
+async function registerPasskey(){
+  const u=(document.getElementById('user')?.value||'').trim(); const msg=document.getElementById('passkeyMsg'); if(!u){ msg.textContent='Enter a username first.'; return; }
+  msg.textContent='Preparing registration…';
+  const r1=await fetch('/webauthn/register/options',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u})});
+  if(!r1.ok){ msg.textContent='Failed to get options.'; return; }
+  const {publicKey}=await r1.json();
+  const cred=await navigator.credentials.create({publicKey:inflateRegOptions(publicKey)});
+  const payload={ username:u, credential:{ id:cred.id, type:cred.type, rawId:bufToB64(cred.rawId), response:{ clientDataJSON:bufToB64(cred.response.clientDataJSON), attestationObject:bufToB64(cred.response.attestationObject) } } };
+  const r2=await fetch('/webauthn/register/verify',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  msg.textContent = r2.ok ? 'Passkey registered ✅' : 'Registration failed ❌';
+  if(r2.ok && typeof window.checkReadiness==='function'){ window.checkReadiness(); }
+}
+
+async function loginPasskey(){
+  const u=(document.getElementById('user')?.value||'').trim(); const msg=document.getElementById('passkeyMsg'); if(!u){ msg.textContent='Enter a username first.'; return; }
+  msg.textContent='Preparing sign-in…';
+  const r1=await fetch('/webauthn/authenticate/options',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u})});
+  if(!r1.ok){ msg.textContent='Failed to get options (no passkey?).'; return; }
+  const {publicKey}=await r1.json();
+  const assertion=await navigator.credentials.get({publicKey:inflateAuthOptions(publicKey)});
+  const payload={ username:u, credential:{ id:assertion.id, type:assertion.type, rawId:bufToB64(assertion.rawId), response:{ clientDataJSON:bufToB64(assertion.response.clientDataJSON), authenticatorData:bufToB64(assertion.response.authenticatorData), signature:bufToB64(assertion.response.signature), userHandle: assertion.response.userHandle ? bufToB64(assertion.response.userHandle) : null } } };
+  const r2=await fetch('/webauthn/authenticate/verify',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  msg.textContent = r2.ok ? 'Passkey sign-in ✅' : 'Authentication failed ❌';
+}
+
+document.getElementById('btnPasskeyRegister')?.addEventListener('click', registerPasskey);
+document.getElementById('btnPasskeyLogin')?.addEventListener('click', loginPasskey);
+
+7) Replit → Secrets — imposta (per dominio custom)
+--------------------------------
+RP_ID=perseus.lyras.ai
+RP_ORIGIN=https://perseus.lyras.ai
+
+8) Riavvia (Stop → Run) e testa
+--------------------------------
+• Apri https://perseus.lyras.ai (incognito).  
+• Inserisci uno username (es. alice).  
+• Clic “Register Passkey” → mantieni la credenziale.  
+• Poi “Sign in with Passkey” → deve validare ✅.  
+• Card “Passkey Readiness” salirà e “Fallback Risk” scenderà.
+
+
+Note utili
+
+
+WebAuthn richiede HTTPS e che rp_id corrisponda al dominio: con perseus.lyras.ai sei a posto.
+
+
+Se vedi errori tipo SecurityError / rpId mismatch: controlla RP_ID/RP_ORIGIN o usa l’host della richiesta (fallback già nel helper).
+
+
+Gli endpoint sono protetti dal tuo access gate: si usano dopo il login preview (perfetto per demo).
+
+
+Quando hai fatto, proviamo un giro completo register → sign‑in → readiness e poi chiudiamo con il Report Export (scaricabile in HTML brand LYRAS) per il 100%.
