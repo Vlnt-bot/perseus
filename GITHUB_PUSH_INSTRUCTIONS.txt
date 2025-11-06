@@ -1,0 +1,33 @@
+=== ISTRUZIONI PUSH GITHUB ===
+
+1. APRI GIT PANE IN REPLIT:
+   - Guarda la barra laterale sinistra
+   - Cerca l'icona "Tools" o "Git" (simbolo con rami 🔀)
+   - Click per aprire il Git pane
+
+2. CONNETTI A GITHUB:
+   - Nel Git pane cerca "Connect to GitHub" o "Add remote"
+   - Autorizza l'accesso al tuo account GitHub (Vlnt-bot)
+   - Inserisci URL: https://github.com/Vlnt-bot/perseus.git
+
+3. COMMIT INIZIALE:
+   - Messaggio: "Initial commit - PERSEUS v1.1"
+   - Seleziona tutti i file
+   - Click "Commit"
+
+4. PUSH:
+   - Click "Push to GitHub"
+   - Branch: main
+   - Conferma
+
+5. VERIFICA:
+   - Vai su https://github.com/Vlnt-bot/perseus
+   - Dovresti vedere tutti i 34 file
+
+=== ALTERNATIVA SE IL GIT PANE NON FUNZIONA ===
+
+Usa il menu Replit:
+- Click sui 3 puntini (⋯) in alto
+- Seleziona "Version Control" → "GitHub"
+- Segui il wizard guidato
+
