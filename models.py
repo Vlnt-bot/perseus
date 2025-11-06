@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, JSON, Text, Float
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, JSON, Text, Float, LargeBinary
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from db import Base
@@ -76,5 +76,17 @@ class IdentityProfile(Base):
 
     extra = Column(JSON, default=dict)
     updated_at = Column(DateTime, default=datetime.utcnow)
+
+    user = relationship("User")
+
+class WebAuthnCredential(Base):
+    __tablename__ = "webauthn_credentials"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    credential_id = Column(String, unique=True)
+    public_key = Column(LargeBinary)
+    sign_count = Column(Integer, default=0)
+    transports = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
 
     user = relationship("User")

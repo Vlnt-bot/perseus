@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 from db import Base, engine, get_db
-from models import User, MFASecret, EventLog, AuthConfig, AuthAttempt
+from models import User, MFASecret, EventLog, AuthConfig, AuthAttempt, WebAuthnCredential
 from schemas import (
     PasswordAssessIn, PasswordAssessOut, PatternFlag,
     MFASetupIn, MFASetupOut, MFAVerifyIn, MFAVerifyOut,
@@ -24,6 +24,8 @@ from zxcvbn import zxcvbn
 from totp import create_secret, encrypt_secret, decrypt_secret, provisioning_uri, qr_base64, verify_code
 from security import record_and_decide
 from fingerprint import update_identity_profile, compute_anomaly
+from webauthn import begin_registration, complete_registration, begin_auth, complete_auth
+from fido2.utils import websafe_encode
 
 app = FastAPI(title="PERSEUS", version="0.1.0")
 
@@ -531,3 +533,55 @@ def attacker_view(payload: AttackerViewIn):
         repeats=reps,
         suggestions=sugg
     )
+
+@app.post("/webauthn/register/start")
+def webauthn_start_reg(payload: dict, db: Session = Depends(get_db)):
+    username = payload.get("username")
+    user = db.query(User).filter(User.username == username).one_or_none()
+    if not user:
+        user = User(username=username)
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    creds = db.query(WebAuthnCredential).filter(WebAuthnCredential.user_id == user.id).all()
+    opts = begin_registration(username, user.id, creds)
+    return opts
+
+@app.post("/webauthn/register/finish")
+def webauthn_finish_reg(payload: dict, db: Session = Depends(get_db)):
+    username = payload.get("username")
+    user = db.query(User).filter(User.username == username).one_or_none()
+    cdj, ao = payload.get("clientDataJSON"), payload.get("attestationObject")
+    cred_data, count = complete_registration(user.id, cdj, ao)
+    cred = WebAuthnCredential(user_id=user.id,
+                              credential_id=websafe_encode(cred_data.credential_id),
+                              public_key=cred_data.public_key,
+                              sign_count=count)
+    db.add(cred)
+    db.commit()
+    return {"registered": True}
+
+@app.post("/webauthn/auth/start")
+def webauthn_auth_start(payload: dict, db: Session = Depends(get_db)):
+    username = payload.get("username")
+    user = db.query(User).filter(User.username == username).one_or_none()
+    creds = db.query(WebAuthnCredential).filter(WebAuthnCredential.user_id == user.id).all()
+    opts = begin_auth(user.id, creds)
+    return opts
+
+@app.post("/webauthn/auth/finish")
+def webauthn_auth_finish(payload: dict, db: Session = Depends(get_db)):
+    username = payload.get("username")
+    user = db.query(User).filter(User.username == username).one_or_none()
+    cred_id = payload.get("credentialId")
+    cdj = payload.get("clientDataJSON")
+    ad = payload.get("authenticatorData")
+    sig = payload.get("signature")
+    cred = db.query(WebAuthnCredential).filter(WebAuthnCredential.credential_id == cred_id, WebAuthnCredential.user_id == user.id).one_or_none()
+    if not cred:
+        raise HTTPException(status_code=404, detail="Credential not found")
+    ok, new_sign_count = complete_auth(user.id, cred_id, cdj, ad, sig, cred.public_key, cred.sign_count)
+    if ok:
+        cred.sign_count = new_sign_count
+        db.commit()
+    return {"authenticated": bool(ok)}

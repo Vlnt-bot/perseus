@@ -169,6 +169,7 @@ button:hover { filter:brightness(1.1); transform:translateY(-2px); }
     <input type="password" id="pw" placeholder="Enter a password..." required>
 
     <button id="analyzeBtn">Analyze Security</button>
+    <button type="button" id="passkeyBtn" style="margin-top:8px">Use Passkey</button>
     <div id="result"></div>
     <div class="footer">API Docs → <a href="/docs" target="_blank">/docs</a></div>
   </div>
@@ -514,6 +515,37 @@ document.getElementById('avRun')?.addEventListener('click', runAttackerView);
 
 document.getElementById('analyzeBtn')?.addEventListener('click', ()=>{
   setTimeout(()=>runAttackerView(), 300);
+});
+
+function arrayBufferToBase64url(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
+}
+
+document.getElementById("passkeyBtn")?.addEventListener("click", async ()=>{
+  const username = document.getElementById("user").value.trim() || "anonymous";
+  try{
+    const start = await fetch("/webauthn/register/start", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({username})
+    }).then(r=>r.json());
+    const cred = await navigator.credentials.create({ publicKey: start.publicKey });
+    const res = {
+      username,
+      clientDataJSON: arrayBufferToBase64url(cred.response.clientDataJSON),
+      attestationObject: arrayBufferToBase64url(cred.response.attestationObject)
+    };
+    await fetch("/webauthn/register/finish", {
+      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(res)
+    });
+    alert("Passkey registered successfully!");
+  }catch(e){
+    alert("Passkey registration failed: " + e.message);
+  }
 });
 </script>
 </body>
