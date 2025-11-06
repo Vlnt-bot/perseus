@@ -1,0 +1,146 @@
+Task: Estendere static/index.html aggiungendo una card “Passkey Readiness” in inglese. La card deve leggere lo username dal campo esistente (#user), chiamare GET /passkeys/readiness?username=... e mostrare:
+
+
+Phishing‑Resistance Score (0–100, higher is better) con barra orizzontale
+
+
+Fallback Risk (0–100, lower is better) con barra orizzontale
+
+
+Fallback methods come badge
+
+
+Recommendations come lista
+Aggiungere un bottone “Check Readiness” e richiamare automaticamente il check dopo “Analyze Security”.
+
+
+Modifiche a static/index.html:
+
+
+CSS — aggiungi in fondo al blocco <style>:
+
+
+/* === Passkey Readiness Card === */
+.card-title{font-family:'Orbitron',sans-serif;font-size:18px;letter-spacing:.5px;margin:0 0 12px}
+.meter{background:#0f172a;border:1px solid rgba(255,255,255,.06);border-radius:10px;height:12px;position:relative;overflow:hidden;margin:8px 0 6px}
+.meter .fill{height:100%; width:0%; background:linear-gradient(90deg,#ef4444,#f59e0b,#22c55e); transition:width .4s ease}
+.meter-label{display:flex;justify-content:space-between;font-size:12px;color:#9ca3af;margin-bottom:10px}
+.badges{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px}
+.badge{font-size:12px;padding:4px 8px;border-radius:8px;background:#111827;border:1px solid rgba(255,255,255,.06);color:#cbd5e1}
+.recs{font-size:13px;color:#cbd5e1;margin:8px 0 0 14px}
+
+
+
+HTML — subito dopo il primo <div class="container">...</div> esistente, inserisci:
+
+
+<div class="container" id="pkCard">
+  <div class="card-title">Passkey Readiness</div>
+
+  <div class="meter-label">
+    <span>Phishing‑Resistance Score</span><span id="phishVal">–</span>
+  </div>
+  <div class="meter"><div class="fill" id="phishFill"></div></div>
+
+  <div class="meter-label">
+    <span>Fallback Risk (lower is better)</span><span id="riskVal">–</span>
+  </div>
+  <div class="meter"><div class="fill" id="riskFill"></div></div>
+
+  <div class="meter-label" style="margin-top:10px"><span>Fallback methods</span></div>
+  <div class="badges" id="fallbackBadges"></div>
+
+  <button id="checkReadinessBtn" style="margin-top:8px">Check Readiness</button>
+
+  <ul class="recs" id="pkRecs"></ul>
+</div>
+
+
+
+JS — dentro il <script> esistente, aggiungi in coda queste funzioni ed eventi:
+
+
+async function renderReadiness(username){
+  const u = (username||"").trim() || "anonymous";
+  try{
+    const res = await fetch(`/passkeys/readiness?username=${encodeURIComponent(u)}`);
+    if(!res.ok) throw new Error("HTTP "+res.status);
+    const data = await res.json();
+
+    // valori
+    const phish = Number(data.phishing_resistance_score)||0;
+    const risk  = Number(data.fallback_risk)||0;
+
+    // phishing-resistance: maggiore è meglio
+    document.getElementById("phishVal").textContent = `${phish}%`;
+    document.getElementById("phishFill").style.width = `${phish}%`;
+
+    // fallback risk: minore è meglio
+    document.getElementById("riskVal").textContent = `${risk}%`;
+    document.getElementById("riskFill").style.width = `${risk}%`;
+
+    // badges fallback
+    const fb = document.getElementById("fallbackBadges");
+    fb.innerHTML = "";
+    (data.fallback_methods||[]).forEach(m=>{
+      const b=document.createElement("span");
+      b.className="badge";
+      b.textContent=m;
+      fb.appendChild(b);
+    });
+
+    // raccomandazioni
+    const recs = document.getElementById("pkRecs");
+    recs.innerHTML = "";
+    (data.recommendations||[]).forEach(r=>{
+      const li=document.createElement("li");
+      li.textContent=r;
+      recs.appendChild(li);
+    });
+  }catch(e){
+    // fallback UI
+    document.getElementById("phishVal").textContent = "—";
+    document.getElementById("riskVal").textContent  = "—";
+    document.getElementById("fallbackBadges").innerHTML = "";
+    document.getElementById("pkRecs").innerHTML = "";
+  }
+}
+
+// Bottone dedicato
+document.getElementById("checkReadinessBtn")?.addEventListener("click", ()=>{
+  const username = (document.getElementById("user")?.value)||"";
+  renderReadiness(username);
+});
+
+// Richiama automaticamente dopo "Analyze Security"
+const oldAnalyze = document.getElementById("analyzeBtn");
+if(oldAnalyze){
+  const handler = oldAnalyze.onclick || null;
+  oldAnalyze.addEventListener("click", ()=>{
+    const username = (document.getElementById("user")?.value)||"";
+    // ritardo breve per non "bloccare" il primo rendering del risultato
+    setTimeout(()=>renderReadiness(username), 200);
+  });
+}
+
+
+Lingua UI: tutto già in inglese.
+Branding: mantiene logo Orbitron + gradiente.
+
+
+
+Riavvia e verifica
+
+
+
+
+Apri /ui, inserisci (opzionale) uno username → Analyze Security → vedi la card Passkey Readiness popolarsi.
+
+
+Clic su Check Readiness funziona anche senza analisi, usando solo lo username.
+
+
+
+Se ti sta bene, nel prossimo step implementiamo i Punti 2–3 (aggiornamento Policy Simulator a NIST 800‑63‑4 / PCI 4.0.1 + hardening HIBP con padding/caching).
+Dimmi solo se vuoi prima un badge compatto in alto (quick status: PASSKEY READY / AT RISK) oppure passiamo dritti al backend.
+Progress confermato: 24% → 28% ✅

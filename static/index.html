@@ -126,6 +126,15 @@ button:hover { filter:brightness(1.1); transform:translateY(-2px); }
 }
 .footer a { color:var(--accent2); text-decoration:none; }
 .footer a:hover { text-decoration:underline; }
+
+/* === Passkey Readiness Card === */
+.card-title{font-family:'Orbitron',sans-serif;font-size:18px;letter-spacing:.5px;margin:0 0 12px}
+.meter{background:#0f172a;border:1px solid rgba(255,255,255,.06);border-radius:10px;height:12px;position:relative;overflow:hidden;margin:8px 0 6px}
+.meter .fill{height:100%; width:0%; background:linear-gradient(90deg,#ef4444,#f59e0b,#22c55e); transition:width .4s ease}
+.meter-label{display:flex;justify-content:space-between;font-size:12px;color:#9ca3af;margin-bottom:10px}
+.badges{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px}
+.badge{font-size:12px;padding:4px 8px;border-radius:8px;background:#111827;border:1px solid rgba(255,255,255,.06);color:#cbd5e1}
+.recs{font-size:13px;color:#cbd5e1;margin:8px 0 0 14px}
 </style>
 </head>
 
@@ -143,6 +152,27 @@ button:hover { filter:brightness(1.1); transform:translateY(-2px); }
     <button id="analyzeBtn">Analyze Security</button>
     <div id="result"></div>
     <div class="footer">API Docs → <a href="/docs" target="_blank">/docs</a></div>
+  </div>
+
+  <div class="container" id="pkCard">
+    <div class="card-title">Passkey Readiness</div>
+
+    <div class="meter-label">
+      <span>Phishing‑Resistance Score</span><span id="phishVal">–</span>
+    </div>
+    <div class="meter"><div class="fill" id="phishFill"></div></div>
+
+    <div class="meter-label">
+      <span>Fallback Risk (lower is better)</span><span id="riskVal">–</span>
+    </div>
+    <div class="meter"><div class="fill" id="riskFill"></div></div>
+
+    <div class="meter-label" style="margin-top:10px"><span>Fallback methods</span></div>
+    <div class="badges" id="fallbackBadges"></div>
+
+    <button id="checkReadinessBtn" style="margin-top:8px">Check Readiness</button>
+
+    <ul class="recs" id="pkRecs"></ul>
   </div>
 
 <script>
@@ -172,6 +202,61 @@ document.getElementById("analyzeBtn").addEventListener("click", async ()=>{
   }catch(e){
     result.innerText="❌ Connection error to PERSEUS engine.";
   }
+
+  // Richiama automaticamente dopo "Analyze Security"
+  setTimeout(() => renderReadiness(username), 200);
+});
+
+async function renderReadiness(username){
+  const u = (username||"").trim() || "anonymous";
+  try{
+    const res = await fetch(`/passkeys/readiness?username=${encodeURIComponent(u)}`);
+    if(!res.ok) throw new Error("HTTP "+res.status);
+    const data = await res.json();
+
+    // valori
+    const phish = Number(data.phishing_resistance_score)||0;
+    const risk  = Number(data.fallback_risk)||0;
+
+    // phishing-resistance: maggiore è meglio
+    document.getElementById("phishVal").textContent = `${phish}%`;
+    document.getElementById("phishFill").style.width = `${phish}%`;
+
+    // fallback risk: minore è meglio
+    document.getElementById("riskVal").textContent = `${risk}%`;
+    document.getElementById("riskFill").style.width = `${risk}%`;
+
+    // badges fallback
+    const fb = document.getElementById("fallbackBadges");
+    fb.innerHTML = "";
+    (data.fallback_methods||[]).forEach(m=>{
+      const b=document.createElement("span");
+      b.className="badge";
+      b.textContent=m;
+      fb.appendChild(b);
+    });
+
+    // raccomandazioni
+    const recs = document.getElementById("pkRecs");
+    recs.innerHTML = "";
+    (data.recommendations||[]).forEach(r=>{
+      const li=document.createElement("li");
+      li.textContent=r;
+      recs.appendChild(li);
+    });
+  }catch(e){
+    // fallback UI
+    document.getElementById("phishVal").textContent = "—";
+    document.getElementById("riskVal").textContent  = "—";
+    document.getElementById("fallbackBadges").innerHTML = "";
+    document.getElementById("pkRecs").innerHTML = "";
+  }
+}
+
+// Bottone dedicato
+document.getElementById("checkReadinessBtn")?.addEventListener("click", ()=>{
+  const username = (document.getElementById("user")?.value)||"";
+  renderReadiness(username);
 });
 </script>
 </body>
