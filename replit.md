@@ -7,9 +7,9 @@ PERSEUS is a comprehensive password security analysis and multi-factor authentic
 - ✅ Fully functional FastAPI backend
 - ✅ **Web UI with LYRAS color scheme** (served at `/ui`)
 - ✅ Password strength analysis with zxcvbn
-- ✅ HIBP breach detection using k-anonymity
+- ✅ **HIBP breach detection with k-anonymity and caching** (15min TTL, Add-Padding)
 - ✅ Advanced pattern detection
-- ✅ Policy compliance simulator (NIST SP 800-63B, ISO 27001, PCI DSS)
+- ✅ **Policy compliance simulator (NIST SP 800-63-4, PCI DSS 4.0.1)** with explainable checks
 - ✅ Dynamic risk scoring engine with full contextual anomaly detection
 - ✅ TOTP-based MFA with encrypted secrets
 - ✅ **Passkey Readiness & Fallback Risk Analysis** (NEW)
@@ -40,6 +40,22 @@ PERSEUS is a comprehensive password security analysis and multi-factor authentic
   - **UI Card with visual meters**: displays phishing-resistance score and fallback risk with color-coded progress bars
   - **Fallback methods badges**: shows active authentication methods (passkeys, TOTP, SMS, recovery codes)
   - **Auto-refresh integration**: automatically updates readiness after password analysis
+- **Policy Simulator Upgrade to NIST 800-63-4 / PCI DSS 4.0.1** (2025-11-06)
+  - Replaced simulate_policies with simulate_policies_v2
+  - NIST SP 800-63-4: 6 checks (length, breach, no comp rules, MFA, phishing-resistant, strength)
+  - PCI DSS 4.0.1: 3 checks (length 12+, compromised block, MFA)
+  - All checks include evidence and remediation for explainability
+  - Integrated passkeys and MFA state into policy evaluation
+  - UI displays compliant frameworks (e.g., "NIST SP 800 63 4, PCI DSS 4 0 1")
+- **HIBP Hardening with Caching** (2025-11-06)
+  - In-memory cache for SHA-1 prefixes with 15-minute TTL
+  - Reduces API round-trips and improves privacy/latency
+  - Maintains k-anonymity (only first 5 chars of hash sent)
+  - Add-Padding header enabled for response anonymization
+- **Risk Scoring Enhancements** (2025-11-06)
+  - Passkeys reduce risk score by -5 points
+  - SMS fallback increases risk score by +10 points
+  - Transparency messages added to risk reasons
 - All features verified working correctly by architect review
 
 ## Project Architecture
@@ -49,9 +65,9 @@ PERSEUS is a comprehensive password security analysis and multi-factor authentic
 - **db.py**: SQLAlchemy database configuration
 - **models.py**: Database models (User, MFASecret, EventLog, AuthConfig)
 - **schemas.py**: Pydantic schemas for API validation
-- **hibp.py**: Have I Been Pwned breach checker with k-anonymity
+- **hibp.py**: Have I Been Pwned breach checker with k-anonymity and 15-min cache
 - **patterns.py**: Advanced password pattern analysis
-- **policy.py**: Policy compliance simulator
+- **policy.py**: Policy compliance simulator (NIST 800-63-4, PCI DSS 4.0.1) with explainability
 - **risk.py**: Dynamic risk scoring engine
 - **totp.py**: TOTP MFA with Fernet encryption
 - **static/index.html**: Web UI with LYRAS design (purple-cyan gradient)
@@ -98,8 +114,11 @@ PERSEUS is a comprehensive password security analysis and multi-factor authentic
 
 ## Security Features
 
-### K-Anonymity for Breach Checking
-Only sends first 5 characters of SHA1 hash to HIBP API - never transmits actual passwords.
+### K-Anonymity for Breach Checking with Caching
+- Only sends first 5 characters of SHA1 hash to HIBP API - never transmits actual passwords
+- **15-minute in-memory cache** for SHA-1 prefixes reduces API round-trips
+- **Add-Padding header** enabled for response anonymization
+- Improves privacy, latency, and resilience against rate limiting
 
 ### Pattern Detection
 - Repeated characters (3+ consecutive)
@@ -110,9 +129,10 @@ Only sends first 5 characters of SHA1 hash to HIBP API - never transmits actual 
 
 ### Policy Compliance
 Simulates compliance with major security frameworks:
-- **NIST SP 800-63B**: Modern password guidelines
-- **ISO 27001**: Information security management
-- **PCI DSS**: Payment card industry standards
+- **NIST SP 800-63-4**: Modern password guidelines (6 checks with evidence/remediation)
+  - Minimum length ≥8, breach checks, no composition rules, MFA/passkeys, phishing-resistant methods, strength validation
+- **PCI DSS 4.0.1**: Payment card industry standards (3 checks with evidence/remediation)
+  - Recommended length ≥12, block compromised credentials, strong authentication (MFA/passkeys)
 
 ### Risk Scoring
 Dynamic 0-100 score based on:
@@ -122,6 +142,8 @@ Dynamic 0-100 score based on:
 - IP address changes
 - Device changes
 - Time-of-day anomalies
+- **Passkeys** (reduce risk by -5 points)
+- **SMS fallback** (increase risk by +10 points)
 
 ### MFA Security
 - TOTP secrets encrypted with Fernet
