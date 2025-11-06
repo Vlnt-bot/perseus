@@ -171,6 +171,11 @@ button:hover { filter:brightness(1.1); transform:translateY(-2px); }
 <body>
   <h1>PERSEUS</h1>
   <div class="subtitle">Identity Defense Engine • password intelligence • policy • MFA</div>
+  
+  <div id="constellationStatus" style="margin-top:6px;font-size:12px;color:#94a3b8;">
+    <span class="dot" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#f59e0b;vertical-align:middle;margin-right:6px;"></span>
+    <span class="txt">Checking license…</span>
+  </div>
 
   <div class="container">
     <label for="user">Username (optional)</label>
@@ -558,6 +563,25 @@ document.getElementById("passkeyBtn")?.addEventListener("click", async ()=>{
     alert("Passkey registration failed: " + e.message);
   }
 });
+
+async function refreshConstellation(){
+  try{
+    const r = await fetch('/admin/status',{cache:'no-store'});
+    if(!r.ok) throw new Error('status');
+    const s = await r.json();
+    const el = document.getElementById('constellationStatus');
+    if(!el) return;
+    const dot = el.querySelector('.dot');
+    const txt = el.querySelector('.txt');
+    const ok = !!s.ok;
+    dot.style.background = ok ? '#22c55e' : '#f59e0b';
+    txt.textContent = ok ? `Licensed • ${s.license_status}` : (s.license_status==='disabled' ? 'Constellation disabled' : `License check pending`);
+  }catch(e){
+    const el = document.getElementById('constellationStatus');
+    if(el){ el.querySelector('.dot').style.background = '#ef4444'; el.querySelector('.txt').textContent = 'License check failed'; }
+  }
+}
+document.addEventListener('DOMContentLoaded', ()=>{ refreshConstellation(); setInterval(refreshConstellation, 30000); });
 </script>
 </body>
 </html>
