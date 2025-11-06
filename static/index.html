@@ -185,7 +185,11 @@ button:hover { filter:brightness(1.1); transform:translateY(-2px); }
     <input type="password" id="pw" placeholder="Enter a password..." required>
 
     <button id="analyzeBtn">Analyze Security</button>
-    <button type="button" id="passkeyBtn" style="margin-top:8px">Use Passkey</button>
+    <div class="btn-row" style="display:flex; gap:8px; margin-top:8px;">
+      <button id="btnPasskeyRegister">Register Passkey</button>
+      <button id="btnPasskeyLogin">Sign in with Passkey</button>
+    </div>
+    <div id="passkeyMsg" class="muted" style="margin-top:6px;"></div>
     <div id="result"></div>
     <div class="footer">API Docs → <a href="/docs" target="_blank">/docs</a></div>
   </div>
@@ -533,36 +537,38 @@ document.getElementById('analyzeBtn')?.addEventListener('click', ()=>{
   setTimeout(()=>runAttackerView(), 300);
 });
 
-function arrayBufferToBase64url(buffer) {
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  for (let i = 0; i < bytes.byteLength; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
+function b64ToBuf(b64){ b64=b64.replace(/-/g,'+').replace(/_/g,'/'); const pad='='.repeat((4 - b64.length % 4) % 4); const bin=atob(b64+pad); const bytes=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i); return bytes.buffer; }
+function bufToB64(buf){ const bytes=new Uint8Array(buf); let bin=''; for(let i=0;i<bytes.length;i++) bin+=String.fromCharCode(bytes[i]); return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''); }
+function inflateRegOptions(o){ o.challenge=b64ToBuf(o.challenge); o.user.id=b64ToBuf(o.user.id); (o.excludeCredentials||[]).forEach(c=>c.id=b64ToBuf(c.id)); return o; }
+function inflateAuthOptions(o){ o.challenge=b64ToBuf(o.challenge); (o.allowCredentials||[]).forEach(c=>c.id=b64ToBuf(c.id)); return o; }
+
+async function registerPasskey(){
+  const u=(document.getElementById('user')?.value||'').trim(); const msg=document.getElementById('passkeyMsg'); if(!u){ msg.textContent='Enter a username first.'; return; }
+  msg.textContent='Preparing registration…';
+  const r1=await fetch('/webauthn/register/options',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u})});
+  if(!r1.ok){ msg.textContent='Failed to get options.'; return; }
+  const {publicKey}=await r1.json();
+  const cred=await navigator.credentials.create({publicKey:inflateRegOptions(publicKey)});
+  const payload={ username:u, credential:{ id:cred.id, type:cred.type, rawId:bufToB64(cred.rawId), response:{ clientDataJSON:bufToB64(cred.response.clientDataJSON), attestationObject:bufToB64(cred.response.attestationObject) } } };
+  const r2=await fetch('/webauthn/register/verify',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  msg.textContent = r2.ok ? 'Passkey registered ✅' : 'Registration failed ❌';
+  if(r2.ok && typeof window.checkReadiness==='function'){ window.checkReadiness(); }
 }
 
-document.getElementById("passkeyBtn")?.addEventListener("click", async ()=>{
-  const username = document.getElementById("user").value.trim() || "anonymous";
-  try{
-    const start = await fetch("/webauthn/register/start", {
-      method:"POST", headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({username})
-    }).then(r=>r.json());
-    const cred = await navigator.credentials.create({ publicKey: start.publicKey });
-    const res = {
-      username,
-      clientDataJSON: arrayBufferToBase64url(cred.response.clientDataJSON),
-      attestationObject: arrayBufferToBase64url(cred.response.attestationObject)
-    };
-    await fetch("/webauthn/register/finish", {
-      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(res)
-    });
-    alert("Passkey registered successfully!");
-  }catch(e){
-    alert("Passkey registration failed: " + e.message);
-  }
-});
+async function loginPasskey(){
+  const u=(document.getElementById('user')?.value||'').trim(); const msg=document.getElementById('passkeyMsg'); if(!u){ msg.textContent='Enter a username first.'; return; }
+  msg.textContent='Preparing sign-in…';
+  const r1=await fetch('/webauthn/authenticate/options',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u})});
+  if(!r1.ok){ msg.textContent='Failed to get options (no passkey?).'; return; }
+  const {publicKey}=await r1.json();
+  const assertion=await navigator.credentials.get({publicKey:inflateAuthOptions(publicKey)});
+  const payload={ username:u, credential:{ id:assertion.id, type:assertion.type, rawId:bufToB64(assertion.rawId), response:{ clientDataJSON:bufToB64(assertion.response.clientDataJSON), authenticatorData:bufToB64(assertion.response.authenticatorData), signature:bufToB64(assertion.response.signature), userHandle: assertion.response.userHandle ? bufToB64(assertion.response.userHandle) : null } } };
+  const r2=await fetch('/webauthn/authenticate/verify',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  msg.textContent = r2.ok ? 'Passkey sign-in ✅' : 'Authentication failed ❌';
+}
+
+document.getElementById('btnPasskeyRegister')?.addEventListener('click', registerPasskey);
+document.getElementById('btnPasskeyLogin')?.addEventListener('click', loginPasskey);
 
 async function refreshConstellation(){
   try{
